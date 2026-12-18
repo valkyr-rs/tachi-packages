@@ -1,0 +1,14 @@
+[General]
+count=1
+rules=tachi-soft-windows
+
+[tachi-soft-windows]
+Description=Dolphin and Settings: soft see-through windows
+types=1
+wmclass=dolphin|systemsettings
+wmclasscomplete=false
+wmclassmatch=3
+opacityactive=80
+opacityactiverule=2
+opacityinactive=80
+opacityinactiverule=2

@@ -1,0 +1,35 @@
+# bpftune: Oracle's automatic network tuning (CachyOS Hello's "Bpftune"
+# tweak). It watches the network from inside the kernel with BPF and adjusts
+# buffer sizes and congestion settings as traffic changes, with no settings
+# to touch. Not in Arch's repositories (only the AUR), so Tachi builds it.
+# Off until switched on in Tachi Control Centre's Tweaks, as on CachyOS.
+pkgname=bpftune
+_commit=d5d9f609ebe79df5e5788289c4ab51211f57bbef
+pkgver=0.3.1.r20261218.d5d9f60
+pkgrel=1
+pkgdesc='Automatic network tuning with BPF (Oracle bpftune)'
+arch=('aarch64')
+url='https://github.com/oracle/bpftune'
+license=('GPL-2.0-only WITH Linux-syscall-note')
+depends=('libbpf' 'libnl' 'libcap' 'glibc')
+makedepends=('bpf' 'clang' 'llvm')
+source=("bpftune-$_commit.tar.gz::https://codeload.github.com/oracle/bpftune/tar.gz/$_commit")
+sha256sums=('c45cb879b56092dd9a870b827b675303baafb695b2b82dd623e433b76fae27d5')
+
+build() {
+  cd bpftune-$_commit/src
+  # BPF CO-RE: built against the build machine's kernel types
+  # (/sys/kernel/btf/vmlinux), relocated to the running kernel's at load.
+  make prefix=/usr libdir=lib
+}
+
+package() {
+  cd bpftune-$_commit/src
+  # Arch keeps every program in /usr/bin (/usr/sbin is a link to it).
+  make install DESTDIR="$pkgdir" prefix=/usr libdir=lib SBINDIR=bin
+  # Start-up files for other init systems, and a library path /usr/lib
+  # already is: not needed on Tachi (systemd starts bpftune.service).
+  rm -r "$pkgdir/etc/init.d" "$pkgdir/etc/conf.d" "$pkgdir/etc/ld.so.conf.d"
+  rmdir "$pkgdir/etc" 2>/dev/null || true
+  install -Dm644 ../LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSE.txt"
+}

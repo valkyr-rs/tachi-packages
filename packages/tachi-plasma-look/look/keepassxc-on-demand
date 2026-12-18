@@ -1,0 +1,13 @@
+#!/bin/sh
+# Tachi: start KeePassXC when an app asks for a saved password, but only once
+# a password database has been set up in it. Before that there is nothing to
+# hand out, and KeePassXC would open a setup window for every app that asks;
+# without it, apps keep their passwords themselves, as they do with no
+# password service at all.
+for f in "${XDG_CACHE_HOME:-$HOME/.cache}/keepassxc/keepassxc.ini" \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/keepassxc/keepassxc.ini"; do
+  if grep -qE '^(LastOpenedDatabases|LastActiveDatabase)=.+' "$f" 2>/dev/null; then
+    exec /usr/bin/keepassxc
+  fi
+done
+exit 1

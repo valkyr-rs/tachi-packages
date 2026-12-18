@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Category": "Appearance",
+        "Description": "Softly blurs the wallpaper while an app window has focus",
+        "EnabledByDefault": true,
+        "License": "GPL",
+        "Name": "Tachi Focus Blur"
+    },
+    "org.kde.kwin.effect": {
+        "internal": false
+    }
+}

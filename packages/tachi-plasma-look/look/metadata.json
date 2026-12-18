@@ -1,0 +1,11 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [{ "Name": "The Tachi project" }],
+        "Description": "Tachi's desktop: the Tachi bar, dark, lavender accent, with Tachi's icons",
+        "Id": "org.tachi.desktop",
+        "License": "GPL-2.0-or-later",
+        "Name": "Tachi",
+        "Version": "1"
+    }
+}

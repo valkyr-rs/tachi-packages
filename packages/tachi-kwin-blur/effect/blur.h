@@ -1,0 +1,76 @@
+/*
+    Tachi Blur: a soft blur behind chosen see-through app windows.
+
+    SPDX-FileCopyrightText: 2026 The Tachi project
+    SPDX-License-Identifier: GPL-2.0-or-later
+*/
+#pragma once
+
+#include <effect/effect.h>
+#include <opengl/glvertexbuffer.h>
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QSet>
+#include <QStringList>
+
+#include <memory>
+#include <vector>
+
+namespace KWin
+{
+
+class GLFramebuffer;
+class GLShader;
+class GLTexture;
+
+class TachiBlurEffect : public Effect
+{
+    Q_OBJECT
+
+public:
+    TachiBlurEffect();
+    ~TachiBlurEffect() override;
+
+    static bool supported();
+
+    void reconfigure(ReconfigureFlags flags) override;
+    void prePaintScreen(ScreenPrePaintData &data) override;
+    void prePaintWindow(RenderView *view, EffectWindow *w, WindowPrePaintData &data) override;
+    bool drawWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w,
+                    int mask, const Region &deviceRegion, WindowPaintData &data) override;
+    bool isActive() const override;
+    int requestedEffectChainPosition() const override;
+
+private:
+    // The copy of what is behind one window, kept until that changes.
+    struct Copy {
+        std::unique_ptr<GLTexture> texture;
+        std::unique_ptr<GLFramebuffer> framebuffer;
+        QRect sample; // screen area it was taken from
+        double scale = 0.0;
+        bool stale = true;
+    };
+
+    void track(EffectWindow *w);
+    void watch(EffectWindow *w);
+    void behindChanged(EffectWindow *source);
+    void allChanged();
+    bool mustRetake(EffectWindow *w) const;
+    QRectF blurArea(EffectWindow *w) const;
+
+    QSet<EffectWindow *> m_windows;
+    QStringList m_apps; // matched against the window's app id
+    std::unique_ptr<GLShader> m_shader;
+    QHash<EffectWindow *, std::shared_ptr<Copy>> m_copies;
+    QElapsedTimer m_clock;
+    qint64 m_retakeUntil = 0; // retake every frame until then (fades)
+    std::vector<GLVertex2D> m_vertices;
+
+    // Tunables, from kwinrc [Effect-tachiblur].
+    double m_strength = 1.5; // spread of the blur
+    double m_radius = 6.0; // window corner rounding, in pixels
+    int m_reach = 20; // how far the blur reads, in logical pixels (worst case, scale 1)
+};
+
+} // namespace KWin

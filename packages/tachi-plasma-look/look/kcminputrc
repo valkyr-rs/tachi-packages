@@ -1,0 +1,5 @@
+# Trackpads scroll the way macOS does: the page follows your fingers
+# ("natural scrolling"). A default for every trackpad; each one can still
+# be changed in System Settings > Touchpad.
+[Libinput][Defaults][Touchpad]
+NaturalScroll=true

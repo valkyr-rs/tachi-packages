@@ -1,0 +1,86 @@
+From 913543fd34d540e42c5c810fcbe1b4a5ec5af125 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?J=C3=A1nos=20Szathm=C3=A1ry?= <szathmary.janos89@gmail.com>
+Date: Fri, 27 Nov 2026 00:37:10 +0100
+Subject: [PATCH] loop: only write back the backing file when direct I/O is
+ used
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Commit 86947bdc2889 ("loop: move vfs_fsync() out of loop_update_dio()")
+moved the vfs_fsync() of the backing file out of loop_update_dio(), so
+that it no longer runs with the queue frozen.  In loop_configure() the
+call became unconditional: every loop device setup now writes back all
+dirty data of the backing file, also for a device that uses buffered
+I/O.
+
+Before that commit the backing file was only written back when the
+device started to use direct I/O.  A buffered loop device reads the
+backing file through the page cache, where the dirty data is, so it has
+no use for the write back.
+
+With the unconditional call, setting up a loop device on a file that
+was written just before waits for that file to reach the disk.  In VMs
+running 6.18 with a rate limited virtio block device, mounting a
+squashfs image through a loop device (LOOP_CONFIGURE, then mount(2))
+right after the image was downloaded takes:
+
+  image size   time for the mount
+  0.4 GB       0.8 - 1.4 s
+  1.1 GB       3.2 - 5.2 s
+  2.1 GB       2.2 - 2.7 s  (larger VM with a higher rate limit)
+  4.5 GB       6.1 - 11.0 s
+
+The same mount takes 4 - 9 ms for a 0.3 - 0.4 GB image that was written
+minutes earlier, and 4 - 7 ms for a 2.1 GB image that is fdatasync()ed
+while it downloads.
+
+Call vfs_fsync() after loop_update_dio() and only when the device ends
+up with LO_FLAGS_DIRECT_IO set.  loop_update_dio() can only clear the
+flag, so it is final at that point.  The device is not bound and the
+queue is not frozen there, so the write back stays out of the frozen
+section, which is what the commit above was about.
+
+A device that is switched to direct I/O later with LOOP_SET_DIRECT_IO
+is still covered: loop_set_dio() writes back the backing file before it
+enables direct I/O.
+
+Fixes: 86947bdc2889 ("loop: move vfs_fsync() out of loop_update_dio()")
+Cc: stable@vger.kernel.org
+Signed-off-by: János Szathmáry <szathmary.janos89@gmail.com>
+Reviewed-by: Christoph Hellwig <hch@lst.de>
+Link: https://patch.msgid.link/20261126233710.42048-1-szathmary.janos89@gmail.com
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+---
+ drivers/block/loop.c | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/block/loop.c b/drivers/block/loop.c
+index 3a48e5c49..08130d974 100644
+--- a/drivers/block/loop.c
++++ b/drivers/block/loop.c
+@@ -1050,14 +1050,16 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+ 	if (error)
+ 		goto out_unlock;
+ 
++	loop_update_dio(lo);
++
+ 	/*
+-	 * We might switch to direct I/O mode for the loop device, write back
+-	 * all dirty data the page cache now that so that the individual I/O
+-	 * operations don't have to do that.
++	 * Direct I/O bypasses the page cache, so write back all dirty data of
++	 * the backing file before the device starts to use it.  With buffered
++	 * I/O the device reads that data from the page cache.
+ 	 */
+-	vfs_fsync(file, 0);
++	if (lo->lo_flags & LO_FLAGS_DIRECT_IO)
++		vfs_fsync(file, 0);
+ 
+-	loop_update_dio(lo);
+ 	loop_sysfs_init(lo);
+ 
+ 	size = lo_calculate_size(lo, file);
+-- 
+2.54.0 (Apple Git-157)
+

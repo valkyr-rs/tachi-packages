@@ -1,0 +1,95 @@
+diff -ru a/modules/CMakeLists.txt b/modules/CMakeLists.txt
+--- a/modules/CMakeLists.txt	2026-12-18 21:38:30
++++ b/modules/CMakeLists.txt	2026-12-18 21:38:30
+@@ -21,7 +21,7 @@
+ kpackage_install_package(language org.kde.plasmasetup.language packages plasma)
+ 
+ add_subdirectory(prepare)
+-kpackage_install_package(prepare org.kde.plasmasetup.prepare packages plasma)
++# Tachi: always dark; no Breeze light/dark page (it would swap in Breeze).
+ 
+ add_subdirectory(time)
+ kpackage_install_package(time org.kde.plasmasetup.time packages plasma)
+diff -ru a/modules/finished/contents/ui/main.qml b/modules/finished/contents/ui/main.qml
+--- a/modules/finished/contents/ui/main.qml	2026-12-18 21:37:58
++++ b/modules/finished/contents/ui/main.qml	2026-12-18 21:37:58
+@@ -53,12 +53,14 @@
+             }
+ 
+             Image {
+-                Layout.fillWidth: true
++                Layout.preferredWidth: Kirigami.Units.gridUnit * 8
++                Layout.preferredHeight: Kirigami.Units.gridUnit * 8
+                 Layout.alignment: Qt.AlignHCenter
+                 Layout.topMargin: Kirigami.Units.gridUnit
+                 Layout.maximumHeight: mainColumn.height - finishedMessage.height - Kirigami.Units.gridUnit
+                 fillMode: Image.PreserveAspectFit
+-                source: "konqi-calling.png"
++                // Tachi: Tachi's logo in place of KDE's Konqi.
++                source: "file:///usr/share/pixmaps/tachi-logo.png"
+             }
+         }
+     }
+diff -ru a/src/qml/LandingComponent.qml b/src/qml/LandingComponent.qml
+--- a/src/qml/LandingComponent.qml	2026-12-18 21:37:58
++++ b/src/qml/LandingComponent.qml	2026-12-18 21:37:58
+@@ -49,24 +49,8 @@
+ 
+         readonly property bool isLandscape: width >= height
+ 
+-        source: {
+-            const landscapeFile = "5120x2880.png";
+-            const portraitFile  = "1440x2960.png";
+-
+-            const lightFolder = "wallpapers/Next/contents/images/";
+-            const darkFolder  = "wallpapers/Next/contents/images_dark/";
+-            const themedFolder = Prepare.PrepareUtil.usingDarkTheme ? darkFolder : lightFolder;
+-
+-            function locate(file) {
+-                return StandardPaths.locate(StandardPaths.GenericDataLocation, themedFolder + file)
+-                    || StandardPaths.locate(StandardPaths.GenericDataLocation, lightFolder + file);
+-            }
+-
+-            const primary = isLandscape ? landscapeFile : portraitFile;
+-            const secondary = isLandscape ? portraitFile : landscapeFile;
+-
+-            return locate(primary) || locate(secondary) || "";
+-        }
++        // Tachi: the Tachi Installer's purple backdrop.
++        source: "file:///usr/share/plasma-setup/tachi-backdrop.jpg"
+         fillMode: Image.PreserveAspectCrop
+ 
+         opacity: 0
+@@ -89,10 +73,10 @@
+             }
+         }
+ 
+-        // darken image slightly
++        // Tachi: faded like the installer's backdrop (45% over dark).
+         Rectangle {
+             anchors.fill: parent
+-            color: Qt.rgba(0, 0, 0, 0.3)
++            color: Qt.rgba(0, 0, 0, 0.55)
+         }
+     }
+ 
+@@ -131,9 +115,7 @@
+ 
+             Label {
+                 Layout.fillWidth: true
+-                text: Kirigami.Settings.isMobile
+-                    ? i18n("Welcome to<br/><b>Plasma Mobile</b>")
+-                    : i18n("Welcome to<br/><b>Plasma Desktop</b>")
++                text: i18nc("%1 is the distro name", "Welcome to<br/><b>%1</b>", InitialStartUtil.distroName)
+ 
+                 horizontalAlignment: Text.AlignHCenter
+                 wrapMode: Text.Wrap
+@@ -148,7 +130,7 @@
+ 
+                 opacity: root.contentOpacity
+                 text: i18n("Begin Setup")
+-                icon.name: "plasma-symbolic"
++                icon.name: "tachi-logo"
+ 
+                 onClicked: {
+                     backgroundImage.scale = scaleSteps;

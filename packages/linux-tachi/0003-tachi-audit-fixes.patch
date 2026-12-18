@@ -1,0 +1,2088 @@
+Tachi audit fixes for the Aurora kernel.
+
+Fixes from Tachi's source audit of aurora-silicon/linux: bounds and
+lifetime fixes in the display (DCP), GPU (asahi), neural engine (ANE),
+Wi-Fi (centauri), NVMe, DockChannel HID, Type-C PHY and capture-privacy
+drivers, the user-4K DMA mmap paths, and the TSO memory-model prctl.
+
+Written against aurora-silicon/linux 88919168e5ba; applies unchanged to
+the base below. Compile-tested on aarch64 with the package's own
+toolchain and configuration (clang, LLVM=1, Rust stable), also with the
+KUnit tests of these drivers enabled: no errors, and the same warnings
+as the base. Not yet run on hardware.
+
+Base: aurora-silicon/linux e5ad5200035c3c17ee2f90e7a7be6af5b41b91c0
+
+diff --git a/arch/arm64/kernel/process.c b/arch/arm64/kernel/process.c
+index edf5f234cf42..3ca63cf661a5 100644
+--- a/arch/arm64/kernel/process.c
++++ b/arch/arm64/kernel/process.c
+@@ -784,19 +784,24 @@ int arch_prctl_mem_model_set(struct task_struct *t, unsigned long val)
+ 		return 0;
+ 
+ 	if (alternative_has_cap_unlikely(ARM64_HAS_TSO_APPLE)) {
++		u64 actlr;
++
+ 		WARN_ON(!system_has_actlr_state());
+ 
+-		switch (val) {
+-		case PR_SET_MEM_MODEL_TSO:
+-			t->thread.actlr |= ACTLR_APPLE_TSO;
+-			break;
+-		case PR_SET_MEM_MODEL_DEFAULT:
+-			t->thread.actlr &= ~ACTLR_APPLE_TSO;
+-			break;
+-		default:
++		if (val != PR_SET_MEM_MODEL_TSO &&
++		    val != PR_SET_MEM_MODEL_DEFAULT)
+ 			return -EINVAL;
+-		}
+-		write_sysreg(t->thread.actlr, actlr_el1);
++
++		/* The task switch saves the live ACTLR_EL1, so update it atomically */
++		preempt_disable();
++		actlr = read_sysreg(actlr_el1);
++		if (val == PR_SET_MEM_MODEL_TSO)
++			actlr |= ACTLR_APPLE_TSO;
++		else
++			actlr &= ~ACTLR_APPLE_TSO;
++		write_sysreg(actlr, actlr_el1);
++		t->thread.actlr = actlr;
++		preempt_enable();
+ 		return 0;
+ 	}
+ 
+diff --git a/drivers/accel/ane/ane_drv.c b/drivers/accel/ane/ane_drv.c
+index 2fa7a39bc0f7..708fd8e8a228 100644
+--- a/drivers/accel/ane/ane_drv.c
++++ b/drivers/accel/ane/ane_drv.c
+@@ -1155,8 +1155,14 @@ static int ane_drm_mmap(struct file *file, struct vm_area_struct *vma)
+ 	gem = vma->vm_private_data;
+ 	bo = to_bo(gem);
+ 
+-	if (vma_pages(vma) == 0)
++	/*
++	 * drm_gem_mmap() took a reference for the mapping that only vm_close
++	 * drops, and a failed mmap never reaches vm_close: drop it here.
++	 */
++	if (vma_pages(vma) == 0) {
++		drm_gem_object_put(gem);
+ 		return -ENXIO;
++	}
+ 
+ 	/*
+ 	 * Cacheable CPU mapping when bit 1 of map_mode is set, paired with
+@@ -1176,7 +1182,10 @@ static int ane_drm_mmap(struct file *file, struct vm_area_struct *vma)
+ 		vma->vm_page_prot = pgprot_decrypted(vma->vm_page_prot);
+ 	}
+ 
+-	return vm_map_pages(vma, bo->pages, bo->npages);
++	err = vm_map_pages(vma, bo->pages, bo->npages);
++	if (err)
++		drm_gem_object_put(gem);
++	return err;
+ }
+ 
+ static const struct file_operations ane_drm_fops = {
+diff --git a/drivers/accel/ane/ane_h16_accel.c b/drivers/accel/ane/ane_h16_accel.c
+index 81b7bcd285fe..00d9dd2d4363 100644
+--- a/drivers/accel/ane/ane_h16_accel.c
++++ b/drivers/accel/ane/ane_h16_accel.c
+@@ -48,6 +48,16 @@
+ /* Coalesce bursts of parked FD closes (e.g. process exit) into one wake. */
+ #define ANE_H16_CLOSE_WAKE_MS 20
+ 
++/*
++ * Asynchronous jobs one file may have queued or running. Each holds kernel
++ * memory and a runtime PM reference until it ran, and a job can wait on a
++ * fence that never signals, so the queue is bounded. 1024 is 128 jobs for
++ * each of the DRM_ANE_H16_MAX_BANKS banks, far more than a client queues
++ * ahead. A submission above it gets -EAGAIN, as one that finds the engine
++ * parked does.
++ */
++#define ANE_H16_SYNC_INFLIGHT_MAX 1024
++
+ struct ane_h16_accel {
+ 	struct drm_device drm;
+ 	struct ane_h16_session *session;
+@@ -1793,6 +1803,11 @@ static int ane_h16_exec_sync_submit(struct ane_h16_accel *a,
+ 			ret = -EINVAL;
+ 			goto unlock;
+ 		}
++		/* Only raised under f->lock, so the bound is exact. */
++		if (READ_ONCE(f->sync_inflight) >= ANE_H16_SYNC_INFLIGHT_MAX) {
++			ret = -EAGAIN;
++			goto unlock;
++		}
+ 		ret = ane_h16_enter(a, nonblock, woken);
+ 		if (ret == -EINPROGRESS) {
+ 			mutex_unlock(&f->lock);
+diff --git a/drivers/accel/ane/ane_t6021_rtclient_main.c b/drivers/accel/ane/ane_t6021_rtclient_main.c
+index 3f95045ad3b6..86b159af2703 100644
+--- a/drivers/accel/ane/ane_t6021_rtclient_main.c
++++ b/drivers/accel/ane/ane_t6021_rtclient_main.c
+@@ -370,6 +370,10 @@ struct ane_t6021_fd {
+  * The 16 KiB alignment check is unchanged: every DMA site assumes it.
+  */
+ #define ANE_T6021_BO_MAX		SZ_1G
++/* One PROG_LOAD copies at most this: the largest section a BO can hold and
++ * as much again for the other eight.
++ */
++#define ANE_T6021_LOAD_MAX		(2ULL * ANE_T6021_BO_MAX)
+ 
+ struct ane_t6021_bo {
+ 	struct list_head node;
+@@ -379,6 +383,7 @@ struct ane_t6021_bo {
+ 	void *cpu;			/* coherent mapping */
+ 	dma_addr_t dma;
+ 	size_t size;
++	size_t alloc;			/* the size it was allocated with */
+ 	u64 fw_epoch;
+ 	bool fw_ref;			/* the firmware received this IOVA */
+ 	struct device *dev;
+@@ -420,13 +425,20 @@ MODULE_PARM_DESC(bo_total_bytes,
+ static atomic_t ane_t6021_quarantined = ATOMIC_INIT(0);
+ 
+ /* Parked io BOs: their last user is gone, the IOVA stays mapped and the
+- * bytes stay counted. BO_INIT of the same page-aligned size takes one,
++ * bytes stay counted. BO_INIT takes the smallest one that holds its size,
+  * so held memory stays at the peak of concurrent io BOs instead of
+  * growing with every process until the BO cap refuses BO_INIT.
+  */
+ static LIST_HEAD(ane_t6021_bo_pool);
+ static LIST_HEAD(ane_t6021_bo_held);
+ static u64 ane_t6021_bo_epoch = 1;
++/* Allocated bytes of the BOs, in use or parked, whose IOVA the firmware
++ * received in this epoch. None of them can be freed before a verified
++ * restart, so EXEC publishes no more than half of bo_total_max_mb: what
++ * clients leave parked can never take the whole BO cap from BO_INIT and
++ * PROG_LOAD. Under ane_t6021_bo_pool_lock.
++ */
++static u64 ane_t6021_bo_fw_bytes;
+ static DEFINE_SPINLOCK(ane_t6021_bo_pool_lock);
+ 
+ /* Final put: the last handle or mapping is gone. The firmware must never
+@@ -437,8 +449,8 @@ static DEFINE_SPINLOCK(ane_t6021_bo_pool_lock);
+  */
+ static void ane_t6021_bo_destroy(struct ane_t6021_bo *bo)
+ {
+-	atomic64_sub(PAGE_ALIGN(bo->size), &ane_t6021_bo_total_bytes);
+-	dma_free_coherent(bo->dev, bo->size, bo->cpu, bo->dma);
++	atomic64_sub(PAGE_ALIGN(bo->alloc), &ane_t6021_bo_total_bytes);
++	dma_free_coherent(bo->dev, bo->alloc, bo->cpu, bo->dma);
+ 	kfree(bo);
+ }
+ 
+@@ -471,6 +483,7 @@ static void ane_t6021_bo_new_epoch(void)
+ 
+ 	spin_lock(&ane_t6021_bo_pool_lock);
+ 	ane_t6021_bo_epoch++;
++	ane_t6021_bo_fw_bytes = 0;
+ 	list_splice_init(&ane_t6021_bo_pool, &reap);
+ 	list_splice_init(&ane_t6021_bo_held, &reap);
+ 	spin_unlock(&ane_t6021_bo_pool_lock);
+@@ -480,30 +493,48 @@ static void ane_t6021_bo_new_epoch(void)
+ 	}
+ }
+ 
+-/* bo_lock and a live handle protect the BO while its IOVA is published. */
+-static void ane_t6021_bo_publish(struct ane_t6021_bo *bo)
++/* bo_lock and a live handle protect the BO while its IOVA is published.
++ * A BO the firmware already received in this epoch is counted once;
++ * -ENOSPC when a new one would pass the cap on ane_t6021_bo_fw_bytes.
++ */
++static int ane_t6021_bo_publish(struct ane_t6021_bo *bo)
+ {
+-	bo->fw_epoch = ane_t6021_bo_epoch;
+-	bo->fw_ref = true;
++	u64 cap = ((u64)bo_total_max_mb << 20) / 2;
++	u64 bytes = PAGE_ALIGN(bo->alloc);
++	int ret = 0;
++
++	spin_lock(&ane_t6021_bo_pool_lock);
++	if (!bo->fw_ref || bo->fw_epoch != ane_t6021_bo_epoch) {
++		/* The counter never passes the cap, which never changes. */
++		if (bytes > cap - ane_t6021_bo_fw_bytes) {
++			ret = -ENOSPC;
++		} else {
++			ane_t6021_bo_fw_bytes += bytes;
++			bo->fw_epoch = ane_t6021_bo_epoch;
++			bo->fw_ref = true;
++		}
++	}
++	spin_unlock(&ane_t6021_bo_pool_lock);
++	return ret;
+ }
+ 
+-/* A parked io BO of SIZE's page-aligned size, or NULL. */
++/* The smallest parked io BO that holds SIZE bytes, or NULL. */
+ static struct ane_t6021_bo *ane_t6021_bo_pool_take(size_t size)
+ {
+-	struct ane_t6021_bo *bo;
++	struct ane_t6021_bo *bo, *best = NULL;
+ 
+ 	if (atomic_read(&ane_t6021_quarantined))
+ 		return NULL;
+ 	spin_lock(&ane_t6021_bo_pool_lock);
+ 	list_for_each_entry(bo, &ane_t6021_bo_pool, node) {
+-		if (PAGE_ALIGN(bo->size) == PAGE_ALIGN(size)) {
+-			list_del(&bo->node);
+-			spin_unlock(&ane_t6021_bo_pool_lock);
+-			return bo;
+-		}
++		if (PAGE_ALIGN(bo->alloc) >= PAGE_ALIGN(size) &&
++		    (!best || bo->alloc < best->alloc))
++			best = bo;
+ 	}
++	if (best)
++		list_del(&best->node);
+ 	spin_unlock(&ane_t6021_bo_pool_lock);
+-	return NULL;
++	return best;
+ }
+ 
+ /* A user mapping holds its BO's memory until it is torn down: open
+@@ -1607,6 +1638,9 @@ ane_t6021_sec_copy_alloc(struct ane_rtclient *ane, u64 size)
+ 		atomic64_sub(alloc, &ane_t6021_bo_total_bytes);
+ 		return ERR_PTR(-ENOSPC);
+ 	}
++	/* Pinned kernel pages, like a BO: keep the same reserve free. */
++	if (!ane_mem_has_headroom(alloc))
++		goto err_account;
+ 	c = kzalloc_obj(*c);
+ 	if (!c)
+ 		goto err_account;
+@@ -1811,6 +1845,7 @@ static int ane_rtclient_load_program(struct ane_rtclient *ane,
+ 	u32 key, gen;
+ 	u8 digest[SHA256_DIGEST_SIZE];
+ 	size_t binds_size;
++	u64 total = 0;
+ 	int ret, i, j;
+ 
+ 	BUILD_BUG_ON(DRM_ANE_MAX_SECTIONS != ANE_T6021_LOAD_SEC_COUNT);
+@@ -1861,6 +1896,12 @@ static int ane_rtclient_load_program(struct ane_rtclient *ane,
+ 			ret = -EINVAL;
+ 			goto out;
+ 		}
++		/* Bounds what one load keys and copies under the locks. */
++		if (sections[i].size > ANE_T6021_LOAD_MAX - total) {
++			ret = -EINVAL;
++			goto out;
++		}
++		total += sections[i].size;
+ 		for (j = i + 1; j < user->section_count; j++) {
+ 			if (sections[i].id == sections[j].id) {
+ 				ret = -EINVAL;
+@@ -2300,9 +2341,11 @@ static int ane_rtclient_procedure_call(struct ane_rtclient *ane,
+ 			/* Keep this IO element out of the reuse pool until completion. */
+ 			kref_get(&bo->refcount);
+ 			exec_bos[pinned++] = bo;
+-			ane_t6021_bo_publish(bo);
++			ret = ane_t6021_bo_publish(bo);
+ 			iova = bo->dma;
+ 			mutex_unlock(&ane_t6021_bo_lock);
++			if (ret)
++				goto unlock;
+ 			*(__le32 *)(cmd + slot_base + 0x00) = cpu_to_le32(1);
+ 			*(__le32 *)(cmd + slot_base + 0x04) =
+ 				cpu_to_le32(ios[i].buffer_id);
+@@ -2364,11 +2407,13 @@ static int ane_t6021_bo_init_locked(struct drm_device *drm, void *data,
+ 	    !fd)
+ 		return -EINVAL;
+ 	/* A parked io BO is already mapped and counted; its old contents
+-	 * belong to another process, so it is zeroed like a new one.
++	 * belong to another process, so all of it is zeroed like a new one.
++	 * It may be larger than asked: the new owner reaches only args->size
++	 * of it, but the engine is given its IOVA.
+ 	 */
+ 	bo = ane_t6021_bo_pool_take(args->size);
+ 	if (bo) {
+-		memset(bo->cpu, 0, PAGE_ALIGN(args->size));
++		memset(bo->cpu, 0, PAGE_ALIGN(bo->alloc));
+ 		goto publish;
+ 	}
+ 	/* Global coherent-memory accounting. Each BO is 16 KiB-aligned;
+@@ -2409,6 +2454,7 @@ static int ane_t6021_bo_init_locked(struct drm_device *drm, void *data,
+ 		kfree(bo);
+ 		return -ERANGE;
+ 	}
++	bo->alloc = args->size;
+ publish:
+ 	bo->size = args->size;
+ 	bo->owner = fd;
+diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
+index f4386eeebde9..1c7105f5e2d2 100644
+--- a/drivers/gpu/drm/apple/apple_drv.c
++++ b/drivers/gpu/drm/apple/apple_drv.c
+@@ -2701,6 +2701,7 @@ static int apple_probe_per_dcp(struct device *dev,
+ 	unsigned long *iomfb_surfaces = dcp_get_iomfb_surfaces(dcp);
+ 	int ret;
+ 	int connector_type;
++	int num_crtc;
+ 	u32 surf;
+ 	int zpos = 0;
+ 	bool supports_l10r = !dcp_fw_compat_is_12_x(dcp);
+@@ -2797,10 +2798,18 @@ static int apple_probe_per_dcp(struct device *dev,
+ 	crtc = kzalloc(sizeof(*crtc), GFP_KERNEL);
+ 	if (!crtc)
+ 		return -ENOMEM;
++	num_crtc = drm->mode_config.num_crtc;
+ 	ret = drm_crtc_init_with_planes(drm, &crtc->base, planes[0], NULL,
+ 					&apple_crtc_funcs, NULL);
+-	if (ret)
++	if (ret) {
++		/*
++		 * A CRTC the DRM core listed before it failed is freed with
++		 * the device (apple_crtc_cleanup()); one it did not is ours.
++		 */
++		if (drm->mode_config.num_crtc == num_crtc)
++			kfree(crtc);
+ 		return ret;
++	}
+ 
+ 	drm_crtc_helper_add(&crtc->base, &apple_crtc_helper_funcs);
+ 	/*
+@@ -3479,7 +3488,7 @@ static int apple_drm_init(struct device *dev)
+ 
+ 	ret = drmm_mode_config_init(&apple->drm);
+ 	if (ret)
+-		return ret;
++		goto err_drvdata;
+ 
+ 	/*
+ 	 * IOMFB::UPPipeDCP_H13P::verify_surfaces produces the error "plane
+@@ -3510,7 +3519,7 @@ static int apple_drm_init(struct device *dev)
+ 
+ 	ret = component_bind_all(dev, apple);
+ 	if (ret)
+-		return ret;
++		goto err_drvdata;
+ 
+ 	ret = apple_drm_init_dcp(dev);
+ 	if (ret)
+@@ -3633,6 +3642,13 @@ static int apple_drm_init(struct device *dev)
+ 	apple_drm_quiesce_connectors(&apple->drm);
+ 	component_unbind_all(dev, NULL);
+ 	dcp_unlink(&apple->drm);
++err_drvdata:
++	/*
++	 * A failed bind releases the devres group that holds apple
++	 * (component.c), while this device stays bound: its PM callbacks
++	 * must not find the freed device.
++	 */
++	dev_set_drvdata(dev, NULL);
+ 	return ret;
+ }
+ 
+diff --git a/drivers/gpu/drm/apple/audio.c b/drivers/gpu/drm/apple/audio.c
+index 4c091aa4b4fa..a181bdaea1a4 100644
+--- a/drivers/gpu/drm/apple/audio.c
++++ b/drivers/gpu/drm/apple/audio.c
+@@ -85,6 +85,12 @@ struct dcp_audio {
+ 	struct device_link *dma_link;
+ 	struct dma_chan *chan;
+ 	struct snd_card *card;
++	/*
++	 * A card made here is not released yet (dcpaud_card_free()): one
++	 * unbound with a PCM open lives until its last close, and its stream
++	 * uses the state below, which is why no second card is made beside it.
++	 */
++	bool card_live;
+ 	struct snd_jack *jack;
+ 	struct snd_kcontrol *eld_ctl;
+ 	struct snd_pcm_substream *substream;
+@@ -203,8 +209,11 @@ static void dcpaud_card_free(struct snd_card *card)
+ 		return;
+ 	put_device(cpriv->dma_dev);
+ 	put_device(cpriv->dcp_dev);
+-	if (cpriv->dcpaud)
++	if (cpriv->dcpaud) {
++		/* Its PCM and streams are gone: the next bind may make a card. */
++		WRITE_ONCE(cpriv->dcpaud->card_live, false);
+ 		dcpaud_put(cpriv->dcpaud);
++	}
+ }
+ 
+ /*
+@@ -1828,6 +1837,8 @@ static bool dcpaud_link_busy_locked(struct dcp_audio *dcpaud)
+ void dcpaud_before_modeset(struct platform_device *pdev)
+ {
+ 	struct dcp_audio *dcpaud = platform_get_drvdata(pdev);
++	struct snd_card *card __free(snd_card_unref) = NULL;
++	struct snd_pcm_substream *substream;
+ 	unsigned int cookie;
+ 	bool held;
+ 	int ret;
+@@ -1835,8 +1846,12 @@ void dcpaud_before_modeset(struct platform_device *pdev)
+ 	if (!dcpaud || !dcpaud->native_link || !dcpaud->card)
+ 		return;
+ 	scoped_guard(mutex, &dcpaud->data_lock) {
+-		if (!dcpaud->connected)
++		substream = dcpaud->substream;
++		if (!dcpaud->card || !substream || !dcpaud->connected)
+ 			return;
++		/* Keeps the PCM, should dcpaud_unbind() drop its card meanwhile. */
++		card = dcpaud->card;
++		get_device(&card->card_dev);
+ 		cookie = dcpaud->connection_cookie;
+ 	}
+ 	scoped_guard(mutex, &dcpaud->link_lock) {
+@@ -1849,11 +1864,11 @@ void dcpaud_before_modeset(struct platform_device *pdev)
+ 	if (ret)
+ 		goto out;
+ 	/* The sink's elements, as a PCM open reads them. */
+-	scoped_guard(mutex, &dcpaud->substream->pcm->open_mutex)
++	scoped_guard(mutex, &substream->pcm->open_mutex)
+ 		ret = dcpaud_read_remote_info(dcpaud);
+ 	held = false;
+ 	if (!ret) {
+-		guard(mutex)(&dcpaud->substream->pcm->open_mutex);
++		guard(mutex)(&substream->pcm->open_mutex);
+ 		guard(mutex)(&dcpaud->link_lock);
+ 		if (dcpaud_link_busy_locked(dcpaud)) {
+ 			ret = -EBUSY;
+@@ -1870,14 +1885,14 @@ void dcpaud_before_modeset(struct platform_device *pdev)
+ 			else if (!ret)
+ 				ret = -ENOENT;
+ 			held = !ret;
+-			if (!held && !dcpaud->substream->ref_count)
++			if (!held && !substream->ref_count)
+ 				dcpaud_release_dma_locked(dcpaud);
+ 		}
+ 	}
+ 	/* A held link keeps its service open, as one a stream left. */
+ 	if (!held) {
+-		scoped_guard(mutex, &dcpaud->substream->pcm->open_mutex) {
+-			if (!dcpaud->substream->ref_count)
++		scoped_guard(mutex, &substream->pcm->open_mutex) {
++			if (!substream->ref_count)
+ 				dcpaud_release_dma(dcpaud);
+ 		}
+ 		dcp_audiosrv_close(dcpaud->dcp_dev);
+@@ -2230,6 +2245,7 @@ extern bool hdmi_audio;
+ static int dcpaud_init_snd_card(struct dcp_audio *dcpaud)
+ {
+ 	struct dcpaud_card *cpriv;
++	struct snd_card *card;
+ 	int ret;
+ 
+ 	if (!hdmi_audio)
+@@ -2246,6 +2262,7 @@ static int dcpaud_init_snd_card(struct dcp_audio *dcpaud)
+ 	cpriv->dcp_dev = get_device(dcpaud->dcp_dev);
+ 	cpriv->dma_dev = get_device(dcpaud->dma_dev);
+ 	dcpaud->card->private_free = dcpaud_card_free;
++	WRITE_ONCE(dcpaud->card_live, true);
+ 
+ 	dcpaud_set_card_names(dcpaud);
+ 
+@@ -2272,8 +2289,16 @@ static int dcpaud_init_snd_card(struct dcp_audio *dcpaud)
+ 	return 0;
+ err_free_card:
+ 	dev_warn(dcpaud->dev, "Failed to initialize sound card: %d\n", ret);
+-	snd_card_free(dcpaud->card);
+-	dcpaud->card = NULL;
++	/* As dcpaud_unbind(): nothing finds the card, then nothing its PCM. */
++	scoped_guard(mutex, &dcpaud->data_lock) {
++		card = dcpaud->card;
++		dcpaud->card = NULL;
++	}
++	snd_card_disconnect(card);
++	cancel_delayed_work_sync(&dcpaud->void_work);
++	scoped_guard(mutex, &dcpaud->data_lock)
++		dcpaud->substream = NULL;
++	snd_card_free(card);
+ 	return ret;
+ }
+ 
+@@ -2550,6 +2575,17 @@ static int dcpaud_bind(struct device *dev)
+ 		}
+ 	}
+ 
++	/*
++	 * The card of an earlier bind is still open (dcpaud_unbind() does not
++	 * wait for its last close). Its stream and a new card's would share
++	 * the void buffer, the DMA channel and the runtime state.
++	 */
++	if (READ_ONCE(dcpaud->card_live)) {
++		dev_warn(dev, "previous sound card still open, no new one\n");
++		ret = -EBUSY;
++		goto rpm_put;
++	}
++
+ 	ret = dcpaud_lookup_devices(dev, dcpaud, &dcp_pdev, &dma_pdev);
+ 	if (ret)
+ 		goto rpm_put;
+@@ -2634,6 +2670,9 @@ static void dcpaud_unbind(struct device *dev)
+ 	if (card)
+ 		snd_card_disconnect(card);
+ 	cancel_delayed_work_sync(&dcpaud->void_work);
++	/* The PCM goes with its card: nothing finds it from here on. */
++	scoped_guard(mutex, &dcpaud->data_lock)
++		dcpaud->substream = NULL;
+ 	/* snd_card_free_when_closed() checks for NULL */
+ 	snd_card_free_when_closed(card);
+ 
+@@ -2689,6 +2728,11 @@ static void dcpaud_quiesce_standalone(struct dcp_audio *dcpaud,
+ 	if (card)
+ 		snd_card_disconnect(card);
+ 	cancel_delayed_work_sync(&dcpaud->void_work);
++	if (wait_close) {
++		/* The PCM goes with its card. */
++		scoped_guard(mutex, &dcpaud->data_lock)
++			dcpaud->substream = NULL;
++	}
+ 	if (card && wait_close)
+ 		snd_card_free(card);
+ #if IS_ENABLED(CONFIG_DRM_APPLE_DCP_T6030_AUDIO)
+@@ -2898,9 +2942,12 @@ static __maybe_unused int dcpaud_resume(struct device *dev)
+  */
+ static void dcpaud_sleep_quiesce(struct dcp_audio *dcpaud)
+ {
+-	if (!dcpaud->substream)
++	/* None once its card is unbound or was not made: cleared with the card. */
++	struct snd_pcm_substream *substream = READ_ONCE(dcpaud->substream);
++
++	if (!substream)
+ 		return;
+-	snd_pcm_suspend_all(dcpaud->substream->pcm);
++	snd_pcm_suspend_all(substream->pcm);
+ #if IS_ENABLED(CONFIG_DRM_APPLE_DCP_T6030_AUDIO)
+ 	if (dcpaud->native_link)
+ 		dcpaud_release_link(to_platform_device(dcpaud->dev), NULL);
+diff --git a/drivers/gpu/drm/apple/dcp-link.h b/drivers/gpu/drm/apple/dcp-link.h
+index 5dff91d08c28..4c351ec2ea85 100644
+--- a/drivers/gpu/drm/apple/dcp-link.h
++++ b/drivers/gpu/drm/apple/dcp-link.h
+@@ -8,6 +8,7 @@
+ #include <linux/build_bug.h>
+ #include <linux/bits.h>
+ #include <linux/byteorder/generic.h>
++#include <linux/compiler.h>
+ #include <linux/errno.h>
+ #include <linux/overflow.h>
+ #include <linux/types.h>
+@@ -272,6 +273,7 @@ static inline int apple_dcp_link_rpc_decode(u64 message, void *buffer,
+ 					    struct apple_dcp_link_rpc_view *view)
+ {
+ 	struct apple_dcp_link_rpc_header *header;
++	u32 input_size, output_size;
+ 	u32 expected_size;
+ 	u32 offset;
+ 	u32 total_size;
+@@ -290,8 +292,10 @@ static inline int apple_dcp_link_rpc_decode(u64 message, void *buffer,
+ 		return -EMSGSIZE;
+ 
+ 	header = buffer + offset;
+-	ret = apple_dcp_link_rpc_payload_size(le32_to_cpu(header->input_size),
+-					      le32_to_cpu(header->output_size),
++	/* The firmware can rewrite the shared header: the checked sizes are the ones used. */
++	input_size = le32_to_cpu(READ_ONCE(header->input_size));
++	output_size = le32_to_cpu(READ_ONCE(header->output_size));
++	ret = apple_dcp_link_rpc_payload_size(input_size, output_size,
+ 					      &expected_size);
+ 	if (ret)
+ 		return ret;
+@@ -299,8 +303,8 @@ static inline int apple_dcp_link_rpc_decode(u64 message, void *buffer,
+ 		return -EMSGSIZE;
+ 
+ 	view->call = le32_to_cpu(header->call);
+-	view->input_size = le32_to_cpu(header->input_size);
+-	view->output_size = le32_to_cpu(header->output_size);
++	view->input_size = input_size;
++	view->output_size = output_size;
+ 	view->offset = offset;
+ 	view->total_size = total_size;
+ 	view->input = header + 1;
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index fbadc53f2de0..d33998a7b36c 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -12203,11 +12203,17 @@ static void dcp_platform_remove(struct platform_device *pdev)
+ #endif
+ 		dcp_ext_hold_unregister(dcp);
+ 		dcp_ext_release(dcp);
+-		cancel_work_sync(&dcp->s2r_prewarm_work);
+-		cancel_work_sync(&dcp->ext_link_work);
+-		cancel_delayed_work_sync(&dcp->ext_plug_wq);
+-		cancel_delayed_work_sync(&dcp->s2r_prewarm_off_wq);
+-		cancel_delayed_work_sync(&dcp->dpms_ext_wq);
++		/*
++		 * The pipe of an unusable failsafe dcpext that never probed
++		 * (dcp_platform_probe()) has no firmware and none of these works.
++		 */
++		if (dcp->fw_compat != DCP_FIRMWARE_UNKNOWN) {
++			cancel_work_sync(&dcp->s2r_prewarm_work);
++			cancel_work_sync(&dcp->ext_link_work);
++			cancel_delayed_work_sync(&dcp->ext_plug_wq);
++			cancel_delayed_work_sync(&dcp->s2r_prewarm_off_wq);
++			cancel_delayed_work_sync(&dcp->dpms_ext_wq);
++		}
+ 		dcp_hdmi_off_hold_stop(dcp);
+ 		if (system_state == SYSTEM_RUNNING && dcp->sleep_host_stop &&
+ 		    dcp->dpms_powered_off)
+diff --git a/drivers/gpu/drm/apple/iomfb.c b/drivers/gpu/drm/apple/iomfb.c
+index 2d26223da7a1..b4d5228bbd12 100644
+--- a/drivers/gpu/drm/apple/iomfb.c
++++ b/drivers/gpu/drm/apple/iomfb.c
+@@ -3144,8 +3144,10 @@ static int dcp_push_context(struct apple_dcp *dcp, enum dcp_context_id context,
+ 	 * power-off) otherwise stacks up its unanswered calls until that
+ 	 * happens. Without the queue the call is refused and nothing else
+ 	 * changes: its caller times out as it does for any unanswered call.
++	 * The same goes for a call before iomfb_start_rtkit() has bound the
++	 * shared memory its record is written to.
+ 	 */
+-	if (!ch || ch->depth >= DCP_MAX_CALL_DEPTH ||
++	if (!ch || !dcp->shmem || ch->depth >= DCP_MAX_CALL_DEPTH ||
+ 	    (u64)sizeof(header) + in_len + out_len > 0x8000 ||
+ 	    dcp_packet_start(ch, ch->depth) >
+ 		0x8000 - ALIGN(sizeof(header) + in_len + out_len,
+@@ -4466,6 +4468,17 @@ static void dcpep_got_msg(struct apple_dcp *dcp, u64 message)
+ 		return;
+ 	}
+ 
++	/*
++	 * The endpoint runs before iomfb_start_rtkit() binds the shared
++	 * memory, and a failed allocation there leaves none: no record to read.
++	 */
++	if (!dcp->shmem) {
++		dev_warn_ratelimited(dcp->dev,
++				     "message %llx without shared memory dropped\n",
++				     message);
++		return;
++	}
++
+ 	data = dcp->shmem + channel_offset + offset;
+ 	if (dcp_is_ext26(dcp))
+ 		dma_rmb();
+@@ -9175,6 +9188,7 @@ int iomfb_start_rtkit(struct apple_dcp *dcp)
+ 
+ 	dcp->shmem = dma_alloc_coherent(dcp->dev, DCP_SHMEM_SIZE, &shmem_iova,
+ 					GFP_KERNEL);
++	/* The endpoint is started: its messages are dropped while this is NULL. */
+ 	if (!dcp->shmem)
+ 		return -ENOMEM;
+ 	dcp->shmem_iova = shmem_iova;
+diff --git a/drivers/gpu/drm/apple/iomfb_h17p.c b/drivers/gpu/drm/apple/iomfb_h17p.c
+index 8476c1ddeba9..126c11e3244f 100644
+--- a/drivers/gpu/drm/apple/iomfb_h17p.c
++++ b/drivers/gpu/drm/apple/iomfb_h17p.c
+@@ -1034,16 +1034,19 @@ static int ext26_open_client(struct apple_dcp *dcp)
+ 
+ static void ext26_main_done(struct apple_dcp *dcp, void *out, void *cookie)
+ {
++	enum dcp_context_id context;
++
+ 	if (!out) {
+ 		WRITE_ONCE(dcp->crashed, true);
+ 		return;
+ 	}
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	if (dcp_deferred_cb(dcp, cookie, &context))
++		dcp_ack(dcp, context);
+ }
+ 
+ static bool ext26_main_query(struct apple_dcp *dcp, int tag, void *out, void *in)
+ {
+-	dcp_is_main_display(dcp, false, ext26_main_done, NULL);
++	dcp_is_main_display(dcp, false, ext26_main_done, out);
+ 	return false;
+ }
+ 
+diff --git a/drivers/gpu/drm/apple/iomfb_template.c b/drivers/gpu/drm/apple/iomfb_template.c
+index 79db3a41c55c..2ba9529fcb6f 100644
+--- a/drivers/gpu/drm/apple/iomfb_template.c
++++ b/drivers/gpu/drm/apple/iomfb_template.c
+@@ -1191,11 +1191,47 @@ static void dcpep_cb_swap_complete(struct apple_dcp *dcp,
+ 	dcp_swap_complete_id(dcp, resp->swap_id, shown);
+ }
+ 
++/*
++ * A deferred ack answers the callback record on top of the channel it came in
++ * on, and the firmware picks that channel. Find it, by its reply buffer
++ * @cb_out when the completion was given that, and return the reply buffer
++ * with the context to ack on. NULL if no channel holds such a record: a reset
++ * may have discarded it.
++ */
++static void *dcp_deferred_cb(struct apple_dcp *dcp, void *cb_out,
++			     enum dcp_context_id *context)
++{
++	static const enum dcp_context_id contexts[] = {
++		DCP_CONTEXT_CB, DCP_CONTEXT_OOBCB, DCP_CONTEXT_ASYNC, DCP_CONTEXT_OOBASYNC,
++	};
++	struct dcp_channel *channels[] = {
++		&dcp->ch_cb, &dcp->ch_oobcb, &dcp->ch_async, &dcp->ch_oobasync,
++	};
++
++	for (unsigned int i = 0; i < ARRAY_SIZE(channels); i++) {
++		struct dcp_channel *ch = channels[i];
++		void *out;
++
++		if (!ch->depth || ch->depth > DCP_MAX_CALL_DEPTH ||
++		    ch->command[ch->depth - 1])
++			continue;
++		out = ch->output[ch->depth - 1];
++		if (!out || (cb_out && out != cb_out))
++			continue;
++		*context = contexts[i];
++		return out;
++	}
++	return NULL;
++}
++
+ /* special */
+ static void complete_vi_set_temperature_hint(struct apple_dcp *dcp, void *out, void *cookie)
+ {
++	enum dcp_context_id context;
++
+ 	// ack D100 cb_match_pmu_service
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	if (dcp_deferred_cb(dcp, cookie, &context))
++		dcp_ack(dcp, context);
+ }
+ 
+ static bool iomfbep_cb_match_pmu_service(struct apple_dcp *dcp, int tag, void *out, void *in)
+@@ -1203,7 +1239,7 @@ static bool iomfbep_cb_match_pmu_service(struct apple_dcp *dcp, int tag, void *o
+ 	trace_iomfb_callback(dcp, tag, __func__);
+ 	iomfb_a358_vi_set_temperature_hint(dcp, false,
+ 					   complete_vi_set_temperature_hint,
+-					   NULL);
++					   out);
+ 
+ 	// return false for deferred ACK
+ 	return false;
+@@ -1231,13 +1267,15 @@ static_assert(sizeof(struct dcp_h17p_dfb_surface_req) == 0x230);
+ DCP_THUNK_INOUT(dcp_register_dfb_surface, dcpep_register_dfb_surface,
+ 		struct dcp_h17p_dfb_surface_req, u32);
+ 
+-static void __maybe_unused dcp_ack_dfb_surface(struct apple_dcp *dcp)
++static void __maybe_unused dcp_ack_dfb_surface(struct apple_dcp *dcp, void *cb_out)
+ {
+-	struct dcp_channel *ch = &dcp->ch_cb;
+-	u8 *succ = ch->output[ch->depth - 1];
++	enum dcp_context_id context;
++	u8 *succ = dcp_deferred_cb(dcp, cb_out, &context);
+ 
++	if (!succ)
++		return;
+ 	*succ = true;
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	dcp_ack(dcp, context);
+ }
+ 
+ /*
+@@ -1275,12 +1313,15 @@ static void __maybe_unused dcp_fill_dfb_surface(struct apple_dcp *dcp, u8 *s)
+ static void complete_dfb_surface(struct apple_dcp *dcp, void *out, void *cookie)
+ {
+ #if (DCP_FW_H17(DCP_FW_VER) && DCP_FW_VER >= DCP_FW_VERSION(27, 0, 0))
+-	struct dcp_channel *ch = &dcp->ch_cb;
++	enum dcp_context_id context;
++	u8 *succ = dcp_deferred_cb(dcp, cookie, &context);
+ 
+-	*(u8 *)ch->output[ch->depth - 1] = out && !get_unaligned_le32(out);
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	if (!succ)
++		return;
++	*succ = out && !get_unaligned_le32(out);
++	dcp_ack(dcp, context);
+ #else
+-	dcp_ack_dfb_surface(dcp);
++	dcp_ack_dfb_surface(dcp, cookie);
+ #endif
+ }
+ 
+@@ -1345,7 +1386,7 @@ static bool iomfbep_cb_create_dfb_surface(struct apple_dcp *dcp, int tag,
+ 	dcp_fill_dfb_surface(dcp, req->surface);
+ #endif
+ 
+-	dcp_register_dfb_surface(dcp, false, req, complete_dfb_surface, NULL);
++	dcp_register_dfb_surface(dcp, false, req, complete_dfb_surface, out);
+ 	kfree(req);
+ 
+ 	return false;
+@@ -1354,13 +1395,15 @@ static bool iomfbep_cb_create_dfb_surface(struct apple_dcp *dcp, int tag,
+ 
+ static void complete_pmu_service_matched(struct apple_dcp *dcp, void *out, void *cookie)
+ {
+-	struct dcp_channel *ch = &dcp->ch_cb;
+-	u8 *succ = ch->output[ch->depth - 1];
++	enum dcp_context_id context;
++	u8 *succ = dcp_deferred_cb(dcp, cookie, &context);
+ 
++	if (!succ)
++		return;
+ 	*succ = true;
+ 
+ 	// ack D206 cb_match_pmu_service_2
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	dcp_ack(dcp, context);
+ }
+ 
+ static bool iomfbep_cb_match_pmu_service_2(struct apple_dcp *dcp, int tag, void *out, void *in)
+@@ -1376,13 +1419,15 @@ static bool iomfbep_cb_match_pmu_service_2(struct apple_dcp *dcp, int tag, void
+ 
+ static void complete_backlight_service_matched(struct apple_dcp *dcp, void *out, void *cookie)
+ {
+-	struct dcp_channel *ch = &dcp->ch_cb;
+-	u8 *succ = ch->output[ch->depth - 1];
++	enum dcp_context_id context;
++	u8 *succ = dcp_deferred_cb(dcp, cookie, &context);
+ 
++	if (!succ)
++		return;
+ 	*succ = true;
+ 
+ 	// ack D206 cb_match_backlight_service
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	dcp_ack(dcp, context);
+ }
+ 
+ static bool iomfbep_cb_match_backlight_service(struct apple_dcp *dcp, int tag, void *out, void *in)
+@@ -2101,12 +2146,14 @@ static u8 dcpep_cb_prop_end(struct apple_dcp *dcp,
+ /* Boot sequence */
+ static void boot_done(struct apple_dcp *dcp, void *out, void *cookie)
+ {
+-	struct dcp_channel *ch = &dcp->ch_cb;
+-	u8 *succ = ch->output[ch->depth - 1];
++	enum dcp_context_id context;
++	u8 *succ = dcp_deferred_cb(dcp, NULL, &context);
+ 	dev_dbg(dcp->dev, "boot done\n");
+ 
++	if (!succ)
++		return;
+ 	*succ = true;
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	dcp_ack(dcp, context);
+ }
+ 
+ static void boot_5b(struct apple_dcp *dcp, void *out, void *cookie)
+@@ -2195,12 +2242,15 @@ static void boot_1_10(struct apple_dcp *dcp, void *out, void *cookie)
+ 
+ 	if (dim.width > 16384 || dim.height > 16384
+ 	   ) {
+-		struct dcp_channel *ch = &dcp->ch_cb;
++		enum dcp_context_id context;
++		u8 *succ = dcp_deferred_cb(dcp, NULL, &context);
+ 
+ 		dev_err(dcp->dev, "invalid default framebuffer dimensions %ux%u\n",
+ 			dim.width, dim.height);
+-		*(u8 *)ch->output[ch->depth - 1] = false;
+-		dcp_ack(dcp, DCP_CONTEXT_CB);
++		if (!succ)
++			return;
++		*succ = false;
++		dcp_ack(dcp, context);
+ 		return;
+ 	}
+ 
+@@ -2215,12 +2265,15 @@ static void boot_1_10(struct apple_dcp *dcp, void *out, void *cookie)
+ 	 */
+ 	memcpy(&dim, out, sizeof(dim));
+ 	if (!dim.width || !dim.height || dim.width > 16384 || dim.height > 16384) {
+-		struct dcp_channel *ch = &dcp->ch_cb;
++		enum dcp_context_id context;
++		u8 *succ = dcp_deferred_cb(dcp, NULL, &context);
+ 
+ 		dev_err(dcp->dev, "invalid default framebuffer dimensions %ux%u\n",
+ 			dim.width, dim.height);
+-		*(u8 *)ch->output[ch->depth - 1] = false;
+-		dcp_ack(dcp, DCP_CONTEXT_CB);
++		if (!succ)
++			return;
++		*succ = false;
++		dcp_ack(dcp, context);
+ 		return;
+ 	}
+ 	dev_dbg(dcp->dev, "default framebuffer dimensions %ux%u\n",
+@@ -2305,11 +2358,13 @@ static void boot_1_5(struct apple_dcp *dcp, void *out, void *cookie)
+ #if DCP_FW_H17(DCP_FW_VER)
+ static void d000_done(struct apple_dcp *dcp, void *out, void *cookie)
+ {
+-	struct dcp_channel *ch = &dcp->ch_cb;
+-	u8 *succ = ch->output[ch->depth - 1];
++	enum dcp_context_id context;
++	u8 *succ = dcp_deferred_cb(dcp, cookie, &context);
+ 
++	if (!succ)
++		return;
+ 	*succ = true;
+-	dcp_ack(dcp, DCP_CONTEXT_CB);
++	dcp_ack(dcp, context);
+ }
+ 
+ /*
+@@ -2319,7 +2374,7 @@ static void d000_done(struct apple_dcp *dcp, void *out, void *cookie)
+ static bool dcpep_cb_d000_h17p(struct apple_dcp *dcp, int tag, void *out, void *in)
+ {
+ 	trace_iomfb_callback(dcp, tag, __func__);
+-	dcp_dfb_query(dcp, false, d000_done, NULL);
++	dcp_dfb_query(dcp, false, d000_done, out);
+ 	return false;
+ }
+ #endif
+diff --git a/drivers/gpu/drm/asahi/file.rs b/drivers/gpu/drm/asahi/file.rs
+index 9ca01ba89f1b..40aea07ed283 100644
+--- a/drivers/gpu/drm/asahi/file.rs
++++ b/drivers/gpu/drm/asahi/file.rs
+@@ -747,6 +747,17 @@ pub(crate) struct File {
+ /// that is not charged to the client (its GPUVM, allocators and per-VM objects).
+ const MAX_VMS_PER_FILE: u32 = 64;
+ 
++/// Most operations of one VM_BIND batch, on every GPU: the largest limit a backend sets
++/// ([`gpu::Gpu::bind_batch_limit`]; G15's, whose atomic batches may be large for sparse
++/// residency updates). A backend's own lower limit still applies.
++const MAX_VM_BIND_OPS: u32 = 1 << 20;
++
++/// Most bytes of one VM_BIND batch (`stride * num_binds`), on every GPU: the whole array is
++/// staged in the kernel before any of it is validated. This holds [`MAX_VM_BIND_OPS`] records
++/// of twice the size of `drm_asahi_gem_bind_op`, and the largest batch G16 accepts (4096
++/// records of a page each).
++const MAX_VM_BIND_BYTES: u64 = 64 << 20;
++
+ /// Takes a slot for a new VM in a file's VM table, or fails with EBUSY past
+ /// [`MAX_VMS_PER_FILE`], as the ID allocator reports a full range.
+ fn reserve_vm_slot<'a>(
+@@ -1487,6 +1498,13 @@ pub(crate) fn vm_bind(
+             return Err(EINVAL);
+         }
+ 
++        if data.num_binds > MAX_VM_BIND_OPS
++            || u64::from(data.stride) * u64::from(data.num_binds) > MAX_VM_BIND_BYTES
++        {
++            cls_pr_debug!(Errors, "vm_bind: Batch too large\n");
++            return Err(EINVAL);
++        }
++
+         if let Some(limit) = reg_data.gpu.bind_batch_limit() {
+             if data.num_binds == 0
+                 || data.num_binds > limit
+@@ -1505,7 +1523,7 @@ pub(crate) fn vm_bind(
+ 
+         let vm_id = data.vm_id.try_into()?;
+ 
+-        let mut vec = KVec::new();
++        let mut vec = KVVec::new();
+         let size = usize::try_from(data.stride)?
+             .checked_mul(usize::try_from(data.num_binds)?)
+             .ok_or(EOVERFLOW)?;
+diff --git a/drivers/gpu/drm/asahi/gem.rs b/drivers/gpu/drm/asahi/gem.rs
+index 0319545eacb9..9f45f78deece 100644
+--- a/drivers/gpu/drm/asahi/gem.rs
++++ b/drivers/gpu/drm/asahi/gem.rs
+@@ -786,11 +786,12 @@ fn new(_dev: &AsahiDrmDevice, size: usize, args: Self::Args) -> impl PinInit<Sel
+         })
+     }
+ 
+-    /// Objects the DRM core allocates for us (dma-bufs imported from other devices and dumb
+-    /// buffers) are shared user objects, like a GEM_CREATE object without flags.
++    /// Objects the DRM core allocates for us, dma-bufs imported from other devices, are shared
++    /// user objects, like a GEM_CREATE object without flags.
+     ///
+     /// Their memory is not counted: an import's backing belongs to, and is charged by, its
+-    /// exporter, and the driver offers no dumb buffers (it has no KMS).
++    /// exporter. The core allocates nothing else this way: the shmem abstraction sets no
++    /// `dumb_create`, so the driver offers no dumb buffers (it has no KMS).
+     fn core_object_args(_dev: &AsahiDrmDevice, _size: usize) -> Result<Self::Args> {
+         Ok(AsahiObjConfig {
+             flags: 0,
+diff --git a/drivers/gpu/drm/asahi/queue/mod.rs b/drivers/gpu/drm/asahi/queue/mod.rs
+index f1c069cdcc73..35e4aaab6ba7 100644
+--- a/drivers/gpu/drm/asahi/queue/mod.rs
++++ b/drivers/gpu/drm/asahi/queue/mod.rs
+@@ -1136,7 +1136,7 @@ fn build_attachments(reader: &mut Reader<'_>, size: usize) -> Result<microseq::A
+         // bounds [1, 6]? We don't know what this is exactly yet.
+         let unk_e = 1;
+ 
+-        let cache_lines = (att.size + 127) >> 7;
++        let cache_lines = att.size.checked_add(127).ok_or(EINVAL)? >> 7;
+         attachments.list[i] = microseq::Attachment {
+             address: U64(att.pointer),
+             size: cache_lines.try_into()?,
+@@ -1837,6 +1837,15 @@ fn attachment_parse_consumes_the_declared_size() {
+         assert!(reader.is_empty());
+     }
+ 
++    #[test]
++    fn attachment_size_that_overflows_rounding_is_einval() {
++        // `size` is the second u64 of the record; rounding it up to cache lines must not wrap.
++        let mut raw = [0u8; ATTACHMENT];
++        raw[8..16].copy_from_slice(&u64::MAX.to_ne_bytes());
++        let mut reader = Reader::new(&raw);
++        assert!(build_attachments(&mut reader, ATTACHMENT).is_err());
++    }
++
+     #[test]
+     fn tvb_use_from_fence_status() {
+         assert_eq!(TvbUse::from_status(0, false), Pending);
+diff --git a/drivers/hid/dockchannel-hid/dockchannel-hid.c b/drivers/hid/dockchannel-hid/dockchannel-hid.c
+index ef48d0d2cb39..57dd93a24e63 100644
+--- a/drivers/hid/dockchannel-hid/dockchannel-hid.c
++++ b/drivers/hid/dockchannel-hid/dockchannel-hid.c
+@@ -198,6 +198,11 @@ struct dchid_iface {
+ 	size_t hid_desc_len;
+ 	u8 *pad;	/* full-size report buffer, set when Report Size is clamped */
+ 
++	/* Firmware upload buffer, kept for the device and reused by a later start. */
++	void *fw_buf;
++	dma_addr_t fw_buf_dma;
++	size_t fw_buf_size;
++
+ 	struct gpio_desc *gpio;
+ 	/*
+ 	 * The MTP of the K114 boards announces several GPIOs per interface
+@@ -936,13 +941,25 @@ static int dchid_send_firmware(struct dchid_iface *iface, void *firmware, size_t
+ 		.size = size,
+ 	};
+ 	dma_addr_t addr;
+-	void *buf = dmam_alloc_coherent(iface->dchid->dev, size, &addr, GFP_KERNEL);
++	void *buf;
+ 
+-	if (IS_ERR_OR_NULL(buf))
+-		return buf ? PTR_ERR(buf) : -ENOMEM;
++	/* A retried start reuses the buffer instead of allocating another. */
++	if (iface->fw_buf && iface->fw_buf_size != size) {
++		dmam_free_coherent(iface->dchid->dev, iface->fw_buf_size,
++				   iface->fw_buf, iface->fw_buf_dma);
++		iface->fw_buf = NULL;
++	}
++	if (!iface->fw_buf) {
++		buf = dmam_alloc_coherent(iface->dchid->dev, size, &addr, GFP_KERNEL);
++		if (IS_ERR_OR_NULL(buf))
++			return buf ? PTR_ERR(buf) : -ENOMEM;
++		iface->fw_buf = buf;
++		iface->fw_buf_dma = addr;
++		iface->fw_buf_size = size;
++	}
+ 
+-	msg.addr = addr;
+-	memcpy(buf, firmware, size);
++	msg.addr = iface->fw_buf_dma;
++	memcpy(iface->fw_buf, firmware, size);
+ 	wmb();
+ 
+ 	return dchid_comm_cmd(iface->dchid, &msg, sizeof(msg));
+@@ -987,8 +1004,9 @@ static int dchid_get_firmware(struct dchid_iface *iface, void **firmware, size_t
+ 		goto done;
+ 	}
+ 
+-	fw_data = devm_kmemdup(iface->dchid->dev, fw->data + hdr->hdr_length,
+-			       hdr->data_length, GFP_KERNEL);
++	/* Freed by the caller once the firmware has been sent. */
++	fw_data = kmemdup(fw->data + hdr->hdr_length, hdr->data_length,
++			  GFP_KERNEL);
+ 	if (!fw_data) {
+ 		ret = -ENOMEM;
+ 		goto done;
+@@ -1076,7 +1094,7 @@ static int dchid_request_gpio(struct dchid_iface *iface)
+ 
+ static int dchid_start_interface(struct dchid_iface *iface)
+ {
+-	void *fw;
++	void *fw = NULL;
+ 	size_t size;
+ 	bool own_lines;
+ 	int ret;
+@@ -1209,11 +1227,13 @@ static int dchid_start_interface(struct dchid_iface *iface)
+ 
+ 	if (own_lines)
+ 		WRITE_ONCE(iface->dchid->slow_fw_loading, false);
++	kfree(fw);
+ 	return 0;
+ 
+ err:
+ 	if (own_lines)
+ 		WRITE_ONCE(iface->dchid->slow_fw_loading, false);
++	kfree(fw);
+ 	iface->starting = false;
+ 	return ret;
+ }
+@@ -1563,7 +1583,7 @@ static void dchid_handle_ready(struct dockchannel_hid *dchid, void *data, size_t
+ 	if (!strcmp(iface->name, "stm")) {
+ 		ret = dchid_get_report_cmd(iface, STM_REPORT_ID, &dchid->device_id,
+ 					   sizeof(dchid->device_id));
+-		if (ret < sizeof(dchid->device_id)) {
++		if (ret < (int)sizeof(dchid->device_id)) {
+ 			dev_warn(iface->dchid->dev, "Failed to get device ID from STM!\n");
+ 			/* Fake it and keep going. Things might still work... */
+ 			memset(&dchid->device_id, 0, sizeof(dchid->device_id));
+diff --git a/drivers/iommu/dma-iommu.c b/drivers/iommu/dma-iommu.c
+index a6455b92d4ee..1a9ddd311152 100644
+--- a/drivers/iommu/dma-iommu.c
++++ b/drivers/iommu/dma-iommu.c
+@@ -1715,7 +1715,7 @@ int iommu_dma_mmap(struct device *dev, struct vm_area_struct *vma,
+ 	if (dma_mmap_from_dev_coherent(dev, vma, cpu_addr, size, &ret))
+ 		return ret;
+ 
+-	if (off >= nr_pages || vma_pages(vma) > nr_pages - off)
++	if (off >= nr_pages || vma_end_pgoff(vma) > nr_pages)
+ 		return -ENXIO;
+ 
+ 	if (is_vmalloc_addr(cpu_addr)) {
+@@ -1728,9 +1728,10 @@ int iommu_dma_mmap(struct device *dev, struct vm_area_struct *vma,
+ 		pfn = page_to_pfn(virt_to_page(cpu_addr));
+ 	}
+ 
+-	return remap_pfn_range(vma, vma->vm_start, pfn + off,
+-			       vma->vm_end - vma->vm_start,
+-			       vma->vm_page_prot);
++	return remap_pfn_range_offset(vma, vma->vm_start, pfn + off,
++				      vma_subpage_offset(vma),
++				      vma->vm_end - vma->vm_start,
++				      vma->vm_page_prot);
+ }
+ 
+ int iommu_dma_get_sgtable(struct device *dev, struct sg_table *sgt,
+diff --git a/drivers/misc/capture_privacy.c b/drivers/misc/capture_privacy.c
+index 1b07baceeadd..9115bf215c7c 100644
+--- a/drivers/misc/capture_privacy.c
++++ b/drivers/misc/capture_privacy.c
+@@ -531,8 +531,12 @@ static void cp_event(struct work_struct *work)
+ 			rearm |= cp_sm_mode_raised(&panel->sm);
+ 	}
+ 	if (ready != panel->ready_done && lit) {
++		/* Mode off: a relight covers nothing, so a later raise still finds them. */
++		u32 kept = cp_mode_now() == CP_MODE_OFF ? panel->sm.uncovered : 0;
++
+ 		panel->ready_done = ready;
+ 		rearm |= cp_sm_ready(&panel->sm);
++		panel->sm.uncovered |= kept;
+ 	}
+ 	spin_unlock_irqrestore(&panel->lock, flags);
+ 
+@@ -649,6 +653,7 @@ void capture_privacy_provider_unregister(struct capture_privacy_provider *p)
+ 	struct cp_panel *panel;
+ 	unsigned long flags;
+ 	u32 revoked;
++	bool owed;
+ 
+ 	if (!p)
+ 		return;
+@@ -673,6 +678,13 @@ void capture_privacy_provider_unregister(struct capture_privacy_provider *p)
+ 	/* No callback can queue these again: p->priv is NULL. */
+ 	cancel_work_sync(&panel->event);
+ 	cancel_delayed_work_sync(&panel->watch);
++	/* The knobs queue the event too: a raise cancelled above is still owed. */
++	spin_lock_irqsave(&panel->lock, flags);
++	owed = panel->raise_seq != panel->raise_done ||
++	       panel->policy_seq != panel->policy_done;
++	spin_unlock_irqrestore(&panel->lock, flags);
++	if (owed)
++		cp_queue_event(panel);
+ 	cp_panel_put(panel);
+ }
+ EXPORT_SYMBOL_GPL(capture_privacy_provider_unregister);
+diff --git a/drivers/misc/capture_privacy_core_test.c b/drivers/misc/capture_privacy_core_test.c
+index dd3e7f6ef009..1da3c680a569 100644
+--- a/drivers/misc/capture_privacy_core_test.c
++++ b/drivers/misc/capture_privacy_core_test.c
+@@ -861,6 +861,52 @@ static void cp_core_raise_confirms(struct kunit *test)
+ 	capture_privacy_release(h);
+ }
+ 
++/* Raised from off after the panel went dark and lit again: still confirmed. */
++static void cp_core_raise_after_relight(struct kunit *test)
++{
++	struct cp_test_ctx *ctx = test->priv;
++	struct capture_privacy_handle *h;
++
++	cp_mode = CP_MODE_OFF;
++	cp_lit(test, ctx);
++	h = cp_acq(ctx, CAPTURE_PRIVACY_CAMERA);
++	KUNIT_ASSERT_FALSE(test, IS_ERR(h));
++	capture_privacy_output_lost(&ctx->fake.p);
++	cp_drain(ctx);
++	capture_privacy_output_ready(&ctx->fake.p);
++	cp_drain(ctx);
++	KUNIT_EXPECT_EQ(test, ctx->fake.shows, 0);
++	KUNIT_EXPECT_EQ(test, cp_mode_set("1", NULL), 0);
++	cp_drain(ctx);
++	KUNIT_EXPECT_EQ(test, ctx->fake.mask, CAPTURE_PRIVACY_CAMERA);
++	KUNIT_EXPECT_EQ(test, capture_privacy_cover(h), CAPTURE_PRIVACY_COVER_KERNEL);
++	KUNIT_EXPECT_EQ(test, ctx->revoked, 0);
++	capture_privacy_release(h);
++}
++
++/* A raise whose event the unbind cancelled is not lost: handled as raised while dark. */
++static void cp_core_raise_survives_unbind(struct kunit *test)
++{
++	struct cp_test_ctx *ctx = test->priv;
++	struct capture_privacy_handle *h;
++	unsigned long flags;
++
++	cp_mode = CP_MODE_OFF;
++	cp_lit(test, ctx);
++	h = cp_acq(ctx, CAPTURE_PRIVACY_CAMERA);
++	KUNIT_ASSERT_FALSE(test, IS_ERR(h));
++	/* As cp_mode_set() leaves it when the unbind cancels its event. */
++	cp_mode = CP_MODE_STRICT;
++	spin_lock_irqsave(&h->panel->lock, flags);
++	h->panel->raise_seq++;
++	spin_unlock_irqrestore(&h->panel->lock, flags);
++	capture_privacy_provider_unregister(&ctx->fake.p);
++	flush_work(&h->panel->event);
++	KUNIT_EXPECT_EQ(test, ctx->revoked, 1);
++	KUNIT_EXPECT_TRUE(test, h->revoked);
++	capture_privacy_release(h);
++}
++
+ /* Raised from off where nothing can confirm: strict means strict, revoked. */
+ static void cp_core_raise_unconfirmable(struct kunit *test)
+ {
+@@ -1174,6 +1220,8 @@ static struct kunit_case cp_core_cases[] = {
+ 	KUNIT_CASE(cp_core_rebind),
+ 	KUNIT_CASE(cp_core_knob),
+ 	KUNIT_CASE(cp_core_raise_confirms),
++	KUNIT_CASE(cp_core_raise_after_relight),
++	KUNIT_CASE(cp_core_raise_survives_unbind),
+ 	KUNIT_CASE(cp_core_raise_unconfirmable),
+ 	KUNIT_CASE(cp_core_bad_args),
+ 	KUNIT_CASE(cp_core_double_provider),
+diff --git a/drivers/net/wireless/apple/centauri/centauri.h b/drivers/net/wireless/apple/centauri/centauri.h
+index 1d116ede5f4c..516eb65b6811 100644
+--- a/drivers/net/wireless/apple/centauri/centauri.h
++++ b/drivers/net/wireless/apple/centauri/centauri.h
+@@ -116,6 +116,7 @@ bool centauri_warm_reset_described(struct pci_dev *pdev);
+ int centauri_start_ipc(struct centauri *c);
+ void centauri_save_crash(struct centauri *c);
+ bool centauri_beta_running(struct centauri *c);
++bool centauri_rescan_lock(struct centauri *c);
+ bool centauri_stop_dma(struct pci_dev *pdev);
+ void centauri_sync_irqs(struct centauri *c);
+ bool centauri_stop_ipc(struct centauri *c);
+diff --git a/drivers/net/wireless/apple/centauri/centauri_ipc.c b/drivers/net/wireless/apple/centauri/centauri_ipc.c
+index 6c99fb28d573..72f25c695a18 100644
+--- a/drivers/net/wireless/apple/centauri/centauri_ipc.c
++++ b/drivers/net/wireless/apple/centauri/centauri_ipc.c
+@@ -511,7 +511,8 @@ static int enumerate_functions(struct centauri *c)
+ 	int i, cap, ret;
+ 	dma_addr_t msi;
+ 
+-	pci_lock_rescan_remove();
++	if (!centauri_rescan_lock(c))
++		return -ENODEV;
+ 	/* The ROM personality was single-function; boot exposes Alpha and Beta. */
+ 	c->pdev->multifunction = 1;
+ 	pci_rescan_bus(c->pdev->bus);
+@@ -655,6 +656,21 @@ bool centauri_beta_running(struct centauri *c)
+ 	return readl(ipc->bar[2] + 0x18) == 2 && !readl(ipc->bar[2]);
+ }
+ 
++/*
++ * Take the PCI rescan lock from a boot or restart step. The removal of function 0 can hold
++ * that lock while it waits for the step to end, so the step never sleeps on it: it tries,
++ * and gives up (false, the lock not taken) once that removal has begun.
++ */
++bool centauri_rescan_lock(struct centauri *c)
++{
++	while (!pci_trylock_rescan_remove()) {
++		if (READ_ONCE(c->removing))
++			return false;
++		msleep(20);
++	}
++	return true;
++}
++
+ /*
+  * Clearing Bus Master stops new requests only. The read back of the command
+  * register returns after the function's earlier posted writes, and the wait
+diff --git a/drivers/net/wireless/apple/centauri/centauri_pci.c b/drivers/net/wireless/apple/centauri/centauri_pci.c
+index 7cfeba104de4..ea407fb7d90e 100644
+--- a/drivers/net/wireless/apple/centauri/centauri_pci.c
++++ b/drivers/net/wireless/apple/centauri/centauri_pci.c
+@@ -216,14 +216,14 @@ static int centauri_rom_boot(struct centauri *c)
+  * then the boot steps 1-3 as at probe. btcentauri is released first: it drives function 2
+  * over the IPC that is freed here.
+  *
+- * Not safe against function 0 being removed under the PCI rescan lock (sysfs remove, host
+- * unbind, hot unplug) while a restart runs: remove waits for the restart, which waits for the
+- * rescan lock. The debugfs boot steps have the same limit.
++ * Function 0 can be removed under the PCI rescan lock (sysfs remove, host unbind, hot
++ * unplug) while a restart runs, and remove waits for the restart: the restart, and the
++ * debugfs boot steps, take that lock with centauri_rescan_lock(), which gives up then.
+  */
+ static int centauri_recover(struct centauri *c)
+ {
+ 	struct device *dev = &c->pdev->dev;
+-	u32 stage = readl(c->bar + 0x8000);
++	u32 stage;
+ 	struct pci_dev *beta;
+ 	int ret, reset_ret, i;
+ 
+@@ -231,6 +231,8 @@ static int centauri_recover(struct centauri *c)
+ 		return -EOPNOTSUPP;
+ 	if (!c->link_ready || PCI_FUNC(c->pdev->devfn))
+ 		return -EBUSY;
++	/* Only now: a BAR read with the link down hangs the fabric. */
++	stage = readl(c->bar + 0x8000);
+ 	dev_info(dev, "recovery: stage %#x, releasing the firmware's buffers\n", stage);
+ 	centauri_save_crash(c);
+ 	beta = pci_get_slot(c->pdev->bus, PCI_DEVFN(PCI_SLOT(c->pdev->devfn), 2));
+@@ -245,7 +247,8 @@ static int centauri_recover(struct centauri *c)
+ 	 * functions 1 and 2. Remove them now; the IPC start's rescan adds them again, as at
+ 	 * probe. A stale function's BAR read after the reset hangs the fabric.
+ 	 */
+-	pci_lock_rescan_remove();
++	if (!centauri_rescan_lock(c))
++		return -ENODEV;
+ 	for (i = 2; i >= 1; i--) {
+ 		struct pci_dev *fn = pci_get_slot(c->pdev->bus,
+ 						  PCI_DEVFN(PCI_SLOT(c->pdev->devfn), i));
+diff --git a/drivers/net/wireless/apple/centauri/centauri_wifi.c b/drivers/net/wireless/apple/centauri/centauri_wifi.c
+index c07c138e7194..8878ad0d3306 100644
+--- a/drivers/net/wireless/apple/centauri/centauri_wifi.c
++++ b/drivers/net/wireless/apple/centauri/centauri_wifi.c
+@@ -36,6 +36,12 @@
+ #define DATA_TX_SLOTS 128
+ #define DATA_TX_QUEUE_LIMIT 64
+ #define DATA_TX_INFLIGHT_MAX 64
++/*
++ * How long a posted frame may wait for its completion before the ring, back
++ * at its slot, takes the slot again. The firmware drops a frame 2 s after it
++ * was posted (the lifetime in its descriptor): five times that.
++ */
++#define DATA_TX_RECLAIM_TIME (10 * HZ)
+ #define DATA_TX_PACING_SHIFT 7
+ 
+ #define CEN_CMD_GET_WAKE_REASON 39
+@@ -168,6 +174,7 @@ struct centauri_wifi {
+ 	struct sk_buff_head data_tx_queue;
+ 	u16 data_tx_length[DATA_TX_SLOTS];
+ 	bool data_tx_busy[DATA_TX_SLOTS];
++	unsigned long data_tx_posted_at[DATA_TX_SLOTS];
+ 	u32 data_tx_submitted, data_tx_completed, data_tx_failed;
+ 	u32 data_tx_coalesced, data_tx_bad;
+ 	u32 data_tx_capped, data_tx_cap_bypassed;
+@@ -242,7 +249,7 @@ struct centauri_wifi {
+ 	bool tx_power_report_valid;
+ 	struct dentry *tx_power_report_file;
+ 	u16 stats_reply_size, stats_tag, stats_length;
+-	u32 data_probe_done;
++	u32 data_probe_done, data_probe_failed;
+ 	struct ieee80211_supported_band bands[3];
+ 	struct ieee80211_channel channels[CEN_CHANNELS];
+ 	struct ieee80211_sband_iftype_data iftype_data[3];
+@@ -718,8 +725,29 @@ static void drain_data_tx(struct centauri_wifi *wifi)
+ 		u64 metadata = 6ULL << 27;
+ 		u32 inflight = wifi->data_tx_submitted - wifi->data_tx_completed;
+ 
+-		if (wifi->data_tx_busy[post] || next == index_read(wifi, 1, 25))
++		if (next == index_read(wifi, 1, 25))
+ 			break;
++		/*
++		 * The ring is back at a frame whose completion has not come.
++		 * The firmware has read its descriptor (the write position
++		 * never passes the firmware's read position), and it drops a
++		 * frame 2 s after it was posted: well past that the frame is
++		 * gone and its slot is taken again, as a failed frame. Until
++		 * then the slot stays the firmware's.
++		 */
++		if (wifi->data_tx_busy[post]) {
++			if (time_before(jiffies, wifi->data_tx_posted_at[post] +
++							DATA_TX_RECLAIM_TIME))
++				break;
++			wifi->data_tx_busy[post] = false;
++			wifi->data_tx_completed++;
++			wifi->data_tx_failed++;
++			wifi->netdev->stats.tx_errors++;
++			inflight--;
++			dev_warn_ratelimited(&wifi->control->pdev->dev,
++					     "Wi-Fi TX: no completion for slot %u; slot taken again\n",
++					     post);
++		}
+ 		if (inflight >= DATA_TX_INFLIGHT_MAX &&
+ 		    !skb_queue_empty(&wifi->data_tx_queue)) {
+ 			if (time_before(jiffies,
+@@ -767,6 +795,7 @@ static void drain_data_tx(struct centauri_wifi *wifi)
+ 			wifi->data_tx_completed_at = jiffies;
+ 		wifi->data_tx_length[post] = skb->len;
+ 		wifi->data_tx_busy[post] = true;
++		wifi->data_tx_posted_at[post] = jiffies;
+ 		wifi->data_tx_submitted++;
+ 		dev_consume_skb_any(skb);
+ 		post = next;
+@@ -1411,16 +1440,24 @@ static void record_link_status_reply(struct centauri_wifi *wifi,
+ 			if (wifi->station_chandef_valid)
+ 				wifi->station_bw_primary = value[18];
+ 		}
+-		/* MLO status report, TLVs 377/378: keep link count/channel/role only. */
+-		if (tag == 377 && length >= 64 && value[0] <= 3) {
+-			wifi->link_count = value[0];
+-			wifi->link_status_valid = true;
+-			for (i = 0; i < value[0]; i++) {
+-				u16 chanspec = get_unaligned_le16(value + 26 + 17 * i);
+-
+-				wifi->link_prime[i] = value[25 + 17 * i];
+-				wifi->link_channel[i] = chanspec & 0xff;
+-				wifi->link_band[i] = (chanspec >> 14) & 3;
++		/*
++		 * MLO status report, TLVs 377/378: keep link count/channel/role only.
++		 * The count is read once: the firmware can still write this buffer.
++		 */
++		if (tag == 377 && length >= 64) {
++			u8 links = READ_ONCE(value[0]);
++
++			if (links <= 3) {
++				wifi->link_count = links;
++				wifi->link_status_valid = true;
++				for (i = 0; i < links; i++) {
++					u16 chanspec =
++						get_unaligned_le16(value + 26 + 17 * i);
++
++					wifi->link_prime[i] = value[25 + 17 * i];
++					wifi->link_channel[i] = chanspec & 0xff;
++					wifi->link_band[i] = (chanspec >> 14) & 3;
++				}
+ 			}
+ 		}
+ 		if (tag == 378 && length >= 9) {
+@@ -1678,6 +1715,9 @@ bool centauri_wifi_stalled(struct centauri *c)
+ 		return false;
+ 	if (readl(wifi->a.bar + 8) != 2)
+ 		return true;
++	/* A data ring the firmware did not open stays shut until it starts again. */
++	if (READ_ONCE(wifi->data_probe_failed))
++		return true;
+ 	return (READ_ONCE(wifi->command_head) + 1) % ring_size[1] == index_read(wifi, 1, 1);
+ }
+ 
+@@ -2694,6 +2734,35 @@ static size_t target_rsn(struct wiphy *wiphy,
+ 	return size;
+ }
+ 
++/*
++ * Classify a connect request: 1 for a network without security, 0 for a
++ * request that asks for security, -EINVAL for a request that contradicts
++ * itself. A network without security is an allow-list: open-system or
++ * automatic authentication and nothing else, no privacy, no key, no WPA
++ * versions, ciphers, AKMs, passphrase or RSN element. Static WEP (privacy,
++ * a key or shared key authentication) is never rewritten as open.
++ */
++static int connect_classify(const struct cfg80211_connect_params *params)
++{
++	const struct cfg80211_crypto_settings *crypto = &params->crypto;
++	bool security = crypto->wpa_versions || crypto->cipher_group ||
++			crypto->n_ciphers_pairwise || crypto->n_akm_suites ||
++			crypto->psk || crypto->sae_pwd_len ||
++			cfg80211_find_ie(WLAN_EID_RSN, params->ie,
++					 params->ie_len);
++	bool key = params->key || params->key_len;
++
++	if (key || params->auth_type == NL80211_AUTHTYPE_SHARED_KEY)
++		return -EINVAL;
++	if (security)
++		return 0;
++	if (params->privacy ||
++	    (params->auth_type != NL80211_AUTHTYPE_OPEN_SYSTEM &&
++	     params->auth_type != NL80211_AUTHTYPE_AUTOMATIC))
++		return -EINVAL;
++	return 1;
++}
++
+ static int wifi_connect(struct wiphy *wiphy, struct net_device *netdev,
+ 			struct cfg80211_connect_params *params)
+ {
+@@ -2736,17 +2805,17 @@ static int wifi_connect(struct wiphy *wiphy, struct net_device *netdev,
+ 		ret = -EOPNOTSUPP;
+ 		goto validate_done;
+ 	}
+-	open_net = !params->privacy && !params->crypto.wpa_versions &&
+-		   !params->crypto.n_akm_suites &&
+-		   !params->crypto.n_ciphers_pairwise &&
+-		   !params->crypto.cipher_group;
+-	if (open_net) {
+-		if (params->auth_type != NL80211_AUTHTYPE_OPEN_SYSTEM &&
+-		    params->auth_type != NL80211_AUTHTYPE_AUTOMATIC) {
+-			ret = -EOPNOTSUPP;
+-			goto validate_done;
+-		}
+-	} else {
++	ret = connect_classify(params);
++	if (ret < 0) {
++		if (dev)
++			dev_dbg(dev, "connect refused: contradictory request, privacy %d, auth type %d, key %zu bytes\n",
++				params->privacy, params->auth_type,
++				(size_t)params->key_len);
++		goto validate_done;
++	}
++	open_net = ret;
++	ret = 0;
++	if (!open_net) {
+ 		if (params->crypto.n_ciphers_pairwise != 1) {
+ 			ret = -EOPNOTSUPP;
+ 			goto validate_done;
+@@ -3033,7 +3102,7 @@ static void connect_worker(struct work_struct *work)
+ 	unsigned long deadline;
+ 	u16 slot, status, command_status;
+ 	bool checked_pmk = false, probed_eapol = false, queried_link = false;
+-	int ret;
++	int ret, rings_ret = 0;
+ 
+ 	mutex_lock(&wifi->lock);
+ 	if (READ_ONCE(wifi->connect_abort) || READ_ONCE(wifi->stopping)) {
+@@ -3043,6 +3112,8 @@ static void connect_worker(struct work_struct *work)
+ 	}
+ 	if (auto_rings) {
+ 		static const unsigned int ring_ids[] = { 76, 24, 15, 12 };
++		/* The completion rings 76 and 15 and the RX ring 12. */
++		const u32 needed = BIT(0) | BIT(2) | BIT(4);
+ 		unsigned int n;
+ 
+ 		for (n = 0; n < ARRAY_SIZE(ring_ids); n++) {
+@@ -3051,13 +3122,20 @@ static void connect_worker(struct work_struct *work)
+ 			if (ring_ret && ring_ret != -EBUSY)
+ 				dev_warn(&wifi->control->pdev->dev, "data ring %u setup failed: %d\n", ring_ids[n], ring_ret);
+ 		}
++		/* No join onto a link that could carry no data. */
++		if ((wifi->data_probe_done & needed) != needed) {
++			dev_err(&wifi->control->pdev->dev,
++				"data rings not open (%#x); not joining\n",
++				wifi->data_probe_done);
++			rings_ret = -EIO;
++		}
+ 	}
+ 	host_setup_commands(wifi);
+ 	drain(wifi);
+ 	wifi->connect_event = false;
+ 	wifi->disconnect_event = false;
+ 	slot = wifi->command_head;
+-	ret = command(wifi, 131072, wifi->connect_payload, wifi->connect_size);
++	ret = rings_ret ?: command(wifi, 131072, wifi->connect_payload, wifi->connect_size);
+ 	command_status = wifi->reply_status;
+ 	memzero_explicit(wifi->connect_payload, sizeof(wifi->connect_payload));
+ 	deadline = jiffies + msecs_to_jiffies(15000);
+@@ -3194,6 +3272,14 @@ static void connect_worker(struct work_struct *work)
+ 
+ 		if (ring_ret && ring_ret != -EBUSY)
+ 			dev_warn(&wifi->control->pdev->dev, "data ring 25 setup failed: %d\n", ring_ret);
++		/* No TX ring, no link: leave the network instead of raising the carrier. */
++		if (!(wifi->data_probe_done & BIT(5))) {
++			dev_err(&wifi->control->pdev->dev,
++				"data TX ring not open; leaving the network\n");
++			fw_disconnect_locked(wifi, wifi->netdev,
++					     WLAN_REASON_DEAUTH_LEAVING, true);
++			status = WLAN_STATUS_UNSPECIFIED_FAILURE;
++		}
+ 	}
+ 	if (status == WLAN_STATUS_SUCCESS && !READ_ONCE(wifi->stopping)) {
+ 		if (wifi->connect_privacy)
+@@ -4675,7 +4761,9 @@ static int data_probe_locked(struct centauri_wifi *wifi, unsigned int id, bool i
+ 		ret = -EBUSY;
+ 		return ret;
+ 	}
+-	wifi->data_probe_done |= BIT(bit);
++	/* An open the firmware may still take is not sent a second time. */
++	if (wifi->data_probe_failed & BIT(bit))
++		return -EIO;
+ 	memset(wifi->a.window + offset, 0, size * 32);
+ 	index_write(wifi, transfer ? 1 : 0, vector, 0);
+ 	index_write(wifi, transfer ? 3 : 2, vector, 0);
+@@ -4717,6 +4805,12 @@ static int data_probe_locked(struct centauri_wifi *wifi, unsigned int id, bool i
+ 		 index_read(wifi, transfer ? 1 : 2, vector));
+ 	if (!ret && readl(wifi->a.bar + 8) != 2)
+ 		ret = -EIO;
++	/* With -EBUSY and -ENOSPC alpha_message() sent nothing. */
++	if (ret && ret != -EBUSY && ret != -ENOSPC) {
++		WRITE_ONCE(wifi->data_probe_failed,
++			   wifi->data_probe_failed | BIT(bit));
++		centauri_recovery_request(wifi->control, "data ring open failed");
++	}
+ 	if (!ret && transfer && id == 12) {
+ 		unsigned int slot;
+ 
+@@ -4742,6 +4836,9 @@ static int data_probe_locked(struct centauri_wifi *wifi, unsigned int id, bool i
+ 			 size - 1, readl(wifi->a.bar + 8), index_read(wifi, 1, 12),
+ 			 index_read(wifi, 0, 207));
+ 	}
++	/* Open for the data paths and the callers only once the firmware took it. */
++	if (!ret)
++		wifi->data_probe_done |= BIT(bit);
+ 	return ret;
+ }
+ 
+diff --git a/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c b/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c
+index 4fa08c42b2da..420784324d65 100644
+--- a/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c
++++ b/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c
+@@ -39,6 +39,12 @@
+  */
+ #define DATA_TX_QUEUE_LIMIT 128
+ #define DATA_TX_INFLIGHT_MAX 512
++/*
++ * How long a posted frame may wait for its completion before the ring, back
++ * at its slot, takes the slot again. The firmware drops a frame 2 s after it
++ * was posted (the lifetime in its descriptor): five times that.
++ */
++#define DATA_TX_RECLAIM_TIME (10 * HZ)
+ /*
+  * TCP sizes its bursts, its small-queue budget and (BBR) the extra
+  * congestion window it allows for them at 1 ms of its pacing rate (shift
+@@ -178,6 +184,7 @@ struct centauri_t6050_wifi {
+ 	struct sk_buff_head data_tx_queue;
+ 	u16 data_tx_length[DATA_TX_SLOTS];
+ 	bool data_tx_busy[DATA_TX_SLOTS];
++	unsigned long data_tx_posted_at[DATA_TX_SLOTS];
+ 	u32 data_tx_submitted, data_tx_completed, data_tx_failed;
+ 	u32 data_tx_coalesced, data_tx_bad;
+ 	u32 data_tx_capped, data_tx_cap_bypassed;
+@@ -655,17 +662,45 @@ static int data_rx_collect(struct centauri_t6050_wifi *wifi,
+ 		u8 *completion = wifi->a.window + 0x240000 + tail * 32;
+ 		u32 header = get_unaligned_le32(completion);
+ 		u32 info = get_unaligned_le32(completion + 4);
++		u32 status = get_unaligned_le32(completion + 8);
+ 		u16 cookie = info & 0xffff, length = info >> 16;
+ 		u16 next = (post + 1) % DATA_RX_SLOTS;
++		bool valid_cookie = cookie && cookie <= (DATA_RX_SLOTS - 1);
+ 		u8 *packet, *descriptor;
+ 		u32 buffer;
+ 
+-		if ((header >> 16) != 12 || !cookie ||
+-		    cookie > (DATA_RX_SLOTS - 1) || length > 4096 ||
+-		    get_unaligned_le32(completion + 8)) {
++		if ((header >> 16) != 12 || !valid_cookie || length > 4096 ||
++		    status) {
++			/*
++			 * Consume the entry: left in place it would be read again
++			 * on every poll and hold back every frame behind it. Its
++			 * buffer goes back to the firmware when the completion
++			 * still names one, unless the firmware owns the descriptor
++			 * that would take it.
++			 */
++			if ((header >> 16) == 12 && valid_cookie) {
++				if (next == index_read(wifi, 1, 12)) {
++					stopped_early = true;
++					break;
++				}
++				buffer = DATA_RX_BUFFER + (cookie - 1) * 4096;
++				descriptor = wifi->a.window + 0x520000 +
++					     post * 16;
++				put_unaligned_le32(1 | (4096 << 8), descriptor);
++				put_unaligned_le64(wifi->a.window_dma + buffer,
++						   descriptor + 4);
++				put_unaligned_le32(cookie, descriptor + 12);
++				wifi->data_rx_reposted++;
++				post = next;
++			}
+ 			wifi->data_rx_bad++;
+-			stopped_early = true;
+-			break;
++			wifi->netdev->stats.rx_errors++;
++			dev_warn_ratelimited(&wifi->control->pdev->dev,
++					     "Wi-Fi data RX bad completion: ring=%u cookie=%u len=%u status=%#x\n",
++					     header >> 16, cookie, length, status);
++			tail = (tail + 1) % DATA_RX_SLOTS;
++			processed++;
++			continue;
+ 		}
+ 
+ 		if (next == index_read(wifi, 1, 12)) {
+@@ -802,7 +837,7 @@ static void data_tx_run(struct centauri_t6050_wifi *wifi, bool defer,
+ {
+ 	u16 head, tail, post;
+ 	unsigned int budget = DATA_TX_SLOTS;
+-	bool posted = false, completed = false, stopped_early = false;
++	bool posted = false, completed = false;
+ 
+ 	if (drained)
+ 		*drained = false;
+@@ -825,11 +860,21 @@ static void data_tx_run(struct centauri_t6050_wifi *wifi, bool defer,
+ 		if (ring == 25) {
+ 			unsigned int first, i;
+ 
++			/*
++			 * A completion that cannot be used is consumed, not
++			 * left in place: it would be read again on every run
++			 * and no completion behind it would ever be reaped.
++			 */
+ 			if (!data_tx_completion_span(cookie, count, entry[1],
+ 						     &first, &count)) {
+ 				wifi->data_tx_bad++;
+-				stopped_early = true;
+-				break;
++				dev_warn_ratelimited(&wifi->control->pdev->dev,
++						     "Wi-Fi data TX bad completion: cookie=%u count=%u flags=%#x status=%#x\n",
++						     cookie, count, entry[1],
++						     status);
++				tail = (tail + 1) % 2048;
++				completed = true;
++				continue;
+ 			}
+ 			for (i = 0; i < count; i++)
+ 				if (!wifi->data_tx_busy[(first + i) %
+@@ -837,8 +882,24 @@ static void data_tx_run(struct centauri_t6050_wifi *wifi, bool defer,
+ 					break;
+ 			if (i != count) {
+ 				wifi->data_tx_bad++;
+-				stopped_early = true;
+-				break;
++				dev_warn_ratelimited(&wifi->control->pdev->dev,
++						     "Wi-Fi data TX unexpected slot state: first=%u count=%u status=%#x\n",
++						     first, count, status);
++				/* The busy slots it names are done all the same. */
++				for (i = 0; i < count; i++) {
++					unsigned int slot = (first + i) %
++							    DATA_TX_SLOTS;
++
++					if (!wifi->data_tx_busy[slot])
++						continue;
++					wifi->data_tx_busy[slot] = false;
++					wifi->data_tx_completed++;
++					wifi->data_tx_failed++;
++					wifi->netdev->stats.tx_errors++;
++				}
++				tail = (tail + 1) % 2048;
++				completed = true;
++				continue;
+ 			}
+ 			if (count > 1)
+ 				wifi->data_tx_coalesced++;
+@@ -863,7 +924,7 @@ static void data_tx_run(struct centauri_t6050_wifi *wifi, bool defer,
+ 	}
+ 	if (completed)
+ 		index_write(wifi, 2, 192, tail);
+-	if (drained && !stopped_early && tail == head)
++	if (drained && tail == head)
+ 		*drained = true;
+ 	budget = DATA_TX_SLOTS - 1;
+ 	while (data_tx_open(wifi) && budget--) {
+@@ -874,8 +935,29 @@ static void data_tx_run(struct centauri_t6050_wifi *wifi, bool defer,
+ 		u64 metadata = 6ULL << 27;
+ 		u32 inflight = wifi->data_tx_submitted - wifi->data_tx_completed;
+ 
+-		if (wifi->data_tx_busy[post] || next == index_read(wifi, 1, 25))
++		if (next == index_read(wifi, 1, 25))
+ 			break;
++		/*
++		 * The ring is back at a frame whose completion has not come.
++		 * The firmware has read its descriptor (the write position
++		 * never passes the firmware's read position), and it drops a
++		 * frame 2 s after it was posted: well past that the frame is
++		 * gone and its slot is taken again, as a failed frame. Until
++		 * then the slot stays the firmware's.
++		 */
++		if (wifi->data_tx_busy[post]) {
++			if (time_before(jiffies, wifi->data_tx_posted_at[post] +
++							DATA_TX_RECLAIM_TIME))
++				break;
++			wifi->data_tx_busy[post] = false;
++			wifi->data_tx_completed++;
++			wifi->data_tx_failed++;
++			wifi->netdev->stats.tx_errors++;
++			inflight--;
++			dev_warn_ratelimited(&wifi->control->pdev->dev,
++					     "Wi-Fi TX: no completion for slot %u; slot taken again\n",
++					     post);
++		}
+ 		/*
+ 		 * Keep at most DATA_TX_INFLIGHT_MAX frames with the firmware. A
+ 		 * completion that never comes would hold its frame's place for
+@@ -916,6 +998,7 @@ static void data_tx_run(struct centauri_t6050_wifi *wifi, bool defer,
+ 			wifi->data_tx_completed_at = jiffies;
+ 		wifi->data_tx_length[post] = skb->len;
+ 		wifi->data_tx_busy[post] = true;
++		wifi->data_tx_posted_at[post] = jiffies;
+ 		wifi->data_tx_submitted++;
+ 		dev_consume_skb_any(skb);
+ 		post = next;
+diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
+index 28e264e0e283..82908ef725d7 100644
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -1869,8 +1869,10 @@ static bool apple_nvme_delayed_flush(struct apple_nvme *anv, struct nvme_ns *ns,
+ 	 * A flush completion is a persistence boundary for the filesystem.
+ 	 * Post-M4 internal-root storage must submit it to the controller and
+ 	 * wait for its completion, even when the legacy grace period is set.
++	 * So must a controller on its way out: nothing would run a flush
++	 * deferred now.
+ 	 */
+-	if (anv->hw->needs_ioq_registers ||
++	if (anv->hw->needs_ioq_registers || READ_ONCE(anv->removing) ||
+ 	    !anv->flush_interval || req_op(req) != REQ_OP_FLUSH)
+ 		return false;
+ 	if (delayed_work_pending(&anv->flush_dwork))
+@@ -3315,12 +3317,27 @@ static const struct nvme_ctrl_ops nvme_ctrl_ops = {
+ 	.get_virt_boundary = nvme_get_virt_boundary,
+ };
+ 
++/*
++ * flush_work() for a caller that must not wait forever. A quarantined
++ * controller keeps its requests, so work that waits for one of them never
++ * ends. Give up on it then: false, and the work may still be running.
++ */
++static bool apple_nvme_wait_work(struct apple_nvme *anv, struct work_struct *work)
++{
++	while (work_busy(work)) {
++		if (apple_nvme_m5_retained(anv))
++			return false;
++		msleep(20);
++	}
++	return true;
++}
++
+ static void apple_nvme_async_probe(void *data, async_cookie_t cookie)
+ {
+ 	struct apple_nvme *anv = data;
+ 
+-	flush_work(&anv->ctrl.reset_work);
+-	flush_work(&anv->ctrl.scan_work);
++	if (apple_nvme_wait_work(anv, &anv->ctrl.reset_work))
++		apple_nvme_wait_work(anv, &anv->ctrl.scan_work);
+ 	nvme_put_ctrl(&anv->ctrl);
+ }
+ 
+@@ -3999,7 +4016,16 @@ static void apple_nvme_remove(struct platform_device *pdev)
+ 	cancel_work_sync(&anv->recovery_work);
+ 	cancel_work_sync(&anv->ctrl.reset_work);
+ 	nvme_stop_ctrl(&anv->ctrl);
+-	cancel_delayed_work_sync(&anv->flush_dwork);
++	/* Disabled, not just cancelled: a flush racing with this cannot re-arm it. */
++	disable_delayed_work_sync(&anv->flush_dwork);
++	/*
++	 * A quarantined controller keeps everything it may still DMA into, its
++	 * requests too: removing the namespaces would wait for them forever.
++	 */
++	if (apple_nvme_m5_retained(anv)) {
++		hrtimer_cancel(&anv->late_cqe_timer);
++		return;
++	}
+ 	nvme_remove_namespaces(&anv->ctrl);
+ 	hrtimer_cancel(&anv->late_cqe_timer);
+ 	/* A quarantined controller keeps everything it may still DMA into. */
+@@ -4366,8 +4392,12 @@ static int apple_nvme_suspend(struct device *dev)
+ 		return apple_nvme_m5_prepare(anv);
+ 
+ 	if (anv->hw->needs_ioq_registers) {
+-		/* A sleep right after a wake, as from a dark wake: let that reset finish first. */
+-		flush_work(&anv->ctrl.reset_work);
++		/*
++		 * A sleep right after a wake, as from a dark wake: let that reset finish first.
++		 * A quarantined controller's reset may never finish, and it cannot sleep.
++		 */
++		if (!apple_nvme_wait_work(anv, &anv->ctrl.reset_work))
++			return -EBUSY;
+ 		anv->sleep_stop = apple_nvme_sleep_wanted(anv);
+ 		anv->s2idle_power_off = false;
+ 		s2idle_pwroff = !anv->sleep_stop && apple_nvme_s2idle_power_off_wanted(anv);
+@@ -4450,9 +4480,22 @@ static int apple_nvme_suspend(struct device *dev)
+ 			ret = apple_rtkit_idle(anv->rtk);
+ 			if (ret) {
+ 				dev_err(dev, "ANS warm idle failed: %d\n", ret);
+-				/* No resume follows: drop the snapshot, it's still live. */
+-				if (anv->sart)
+-					apple_sart_restore_early(anv->sart);
++				/*
++				 * Refused here, so no resume follows, and the controller
++				 * was disabled above: ANS starts again now. Still on, it
++				 * takes a plain reset and the snapshot is dropped. Left
++				 * part idle, it starts from its reset on the buffers it
++				 * has, as after a refused warm sleep.
++				 */
++				if (apple_rtkit_is_running(anv->rtk)) {
++					if (anv->sart)
++						apple_sart_restore_early(anv->sart);
++				} else {
++					writel(0, anv->mmio_coproc + APPLE_ANS_COPROC_CPU_CONTROL);
++					WRITE_ONCE(anv->t8122_warm_refused, true);
++					WRITE_ONCE(anv->fw_sleep_restart, true);
++				}
++				nvme_reset_ctrl(&anv->ctrl);
+ 				return ret;
+ 			}
+ 			writel(0, anv->mmio_coproc + APPLE_ANS_COPROC_CPU_CONTROL);
+diff --git a/drivers/phy/apple/atc.c b/drivers/phy/apple/atc.c
+index e1c7adeae63b..227e257dc91b 100644
+--- a/drivers/phy/apple/atc.c
++++ b/drivers/phy/apple/atc.c
+@@ -8549,7 +8549,7 @@ static int atcphy_load_dp_banks(struct apple_atcphy *atcphy)
+ {
+ 	struct apple_tunable *lioa, *common;
+ 
+-	if (!atcphy->res.lioa) {
++	if (!atcphy->res.lioa || !atcphy->res.lpdptx) {
+ 		atcphy->dp_tunables = false;
+ 		return 0;
+ 	}
+@@ -9071,7 +9071,8 @@ static int atcphy_probe_sleep_power(struct apple_atcphy *atcphy)
+ 		return ret;
+ 	for (i = 0; i < n; i += 2)
+ 		if (atcphy->bridge_gate[i] % 4 ||
+-		    atcphy->bridge_gate[i] + 4 > resource_size(atcphy->res.axi2af))
++		    resource_size(atcphy->res.axi2af) < 4 ||
++		    atcphy->bridge_gate[i] > resource_size(atcphy->res.axi2af) - 4)
+ 			return dev_err_probe(dev, -EINVAL, "apple,axi2af-gate: bad offset %#x\n",
+ 					     atcphy->bridge_gate[i]);
+ 	atcphy->bridge_count = n / 2;
+diff --git a/kernel/dma/coherent.c b/kernel/dma/coherent.c
+index 4d0266893bcc..9a50a835c77d 100644
+--- a/kernel/dma/coherent.c
++++ b/kernel/dma/coherent.c
+@@ -239,15 +239,15 @@ static int __dma_mmap_from_coherent(struct dma_coherent_mem *mem,
+ 		const pgoff_t pgoff_start = vma_start_pgoff(vma);
+ 		const pgoff_t pgoff_end = vma_end_pgoff(vma);
+ 		int start = (vaddr - mem->virt_base) >> PAGE_SHIFT;
+-		unsigned long user_count = vma_pages(vma);
+ 		int count = PAGE_ALIGN(size) >> PAGE_SHIFT;
+ 
+ 		*ret = -ENXIO;
+ 		if (pgoff_start < count && pgoff_end <= count) {
+ 			unsigned long pfn = mem->pfn_base + start + pgoff_start;
+-			*ret = remap_pfn_range(vma, vma->vm_start, pfn,
+-					       user_count << PAGE_SHIFT,
+-					       vma->vm_page_prot);
++			*ret = remap_pfn_range_offset(vma, vma->vm_start, pfn,
++					vma_subpage_offset(vma),
++					vma->vm_end - vma->vm_start,
++					vma->vm_page_prot);
+ 		}
+ 		return 1;
+ 	}
+diff --git a/kernel/dma/direct.c b/kernel/dma/direct.c
+index a9d7da83a618..9de164e55247 100644
+--- a/kernel/dma/direct.c
++++ b/kernel/dma/direct.c
+@@ -642,7 +642,6 @@ int dma_direct_mmap(struct device *dev, struct vm_area_struct *vma,
+ 		void *cpu_addr, dma_addr_t dma_addr, size_t size,
+ 		unsigned long attrs)
+ {
+-	unsigned long user_count = vma_pages(vma);
+ 	unsigned long count = PAGE_ALIGN(size) >> PAGE_SHIFT;
+ 	unsigned long pfn = PHYS_PFN(dma_to_phys(dev, dma_addr));
+ 	const pgoff_t pgoff_start = vma_start_pgoff(vma);
+@@ -661,8 +660,9 @@ int dma_direct_mmap(struct device *dev, struct vm_area_struct *vma,
+ 
+ 	if (pgoff_start >= count || pgoff_end > count)
+ 		return -ENXIO;
+-	return remap_pfn_range(vma, vma->vm_start, pfn + pgoff_start,
+-			user_count << PAGE_SHIFT, vma->vm_page_prot);
++	return remap_pfn_range_offset(vma, vma->vm_start, pfn + pgoff_start,
++			vma_subpage_offset(vma), vma->vm_end - vma->vm_start,
++			vma->vm_page_prot);
+ }
+ 
+ dma_addr_t dma_direct_map_phys(struct device *dev, phys_addr_t phys,
+diff --git a/kernel/dma/mapping.c b/kernel/dma/mapping.c
+index 18be108a8c90..467f07e38250 100644
+--- a/kernel/dma/mapping.c
++++ b/kernel/dma/mapping.c
+@@ -795,9 +795,11 @@ int dma_mmap_pages(struct device *dev, struct vm_area_struct *vma,
+ 
+ 	if (pgoff_start >= count || pgoff_end > count)
+ 		return -ENXIO;
+-	return remap_pfn_range(vma, vma->vm_start,
+-			       page_to_pfn(page) + pgoff_start,
+-			       vma_pages(vma) << PAGE_SHIFT, vma->vm_page_prot);
++	return remap_pfn_range_offset(vma, vma->vm_start,
++				      page_to_pfn(page) + pgoff_start,
++				      vma_subpage_offset(vma),
++				      vma->vm_end - vma->vm_start,
++				      vma->vm_page_prot);
+ }
+ EXPORT_SYMBOL_GPL(dma_mmap_pages);
+ 
+diff --git a/kernel/dma/ops_helpers.c b/kernel/dma/ops_helpers.c
+index 6b5f9208d31c..b945220575f1 100644
+--- a/kernel/dma/ops_helpers.c
++++ b/kernel/dma/ops_helpers.c
+@@ -37,7 +37,6 @@ int dma_common_mmap(struct device *dev, struct vm_area_struct *vma,
+ 		unsigned long attrs)
+ {
+ #ifdef CONFIG_MMU
+-	unsigned long user_count = vma_pages(vma);
+ 	unsigned long count = PAGE_ALIGN(size) >> PAGE_SHIFT;
+ 	unsigned long off = vma_start_pgoff(vma);
+ 	struct page *page = dma_common_vaddr_to_page(cpu_addr);
+@@ -48,12 +47,13 @@ int dma_common_mmap(struct device *dev, struct vm_area_struct *vma,
+ 	if (dma_mmap_from_dev_coherent(dev, vma, cpu_addr, size, &ret))
+ 		return ret;
+ 
+-	if (off >= count || user_count > count - off)
++	if (off >= count || vma_end_pgoff(vma) > count)
+ 		return -ENXIO;
+ 
+-	return remap_pfn_range(vma, vma->vm_start,
++	return remap_pfn_range_offset(vma, vma->vm_start,
+ 			page_to_pfn(page) + vma_start_pgoff(vma),
+-			user_count << PAGE_SHIFT, vma->vm_page_prot);
++			vma_subpage_offset(vma), vma->vm_end - vma->vm_start,
++			vma->vm_page_prot);
+ #else
+ 	return -ENXIO;
+ #endif /* CONFIG_MMU */
+diff --git a/mm/memory.c b/mm/memory.c
+index 95eaf7146fb6..e5abdc9b829f 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -3834,6 +3834,9 @@ static int remap_pfn_range_internal(struct vm_area_struct *vma, unsigned long ad
+ 
+ 	if (WARN_ON_ONCE(!IS_ALIGNED(addr, mm_page_size(mm))))
+ 		return -EINVAL;
++	/* A length in native pages is empty for a VMA of smaller user pages. */
++	if (!size)
++		return -EINVAL;
+ 
+ 	VM_WARN_ON_ONCE(!vma_test_all_mask(vma, VMA_REMAP_FLAGS));
+ 
+diff --git a/mm/util.c b/mm/util.c
+index 2c123a9aaac8..38311e616ad5 100644
+--- a/mm/util.c
++++ b/mm/util.c
+@@ -1495,7 +1495,7 @@ static int mmap_action_finish(struct vm_area_struct *vma,
+ 	 * only clear the newly allocated VMA, since this function is only
+ 	 * invoked if we do NOT merge, so we only clean up the VMA we created.
+ 	 */
+-	len = vma_pages(vma) << PAGE_SHIFT;
++	len = vma->vm_end - vma->vm_start;
+ 	do_munmap(current->mm, vma->vm_start, len, NULL);
+ 
+ 	return action->error_override ?: err;
+diff --git a/rust/kernel/drm/gem/mod.rs b/rust/kernel/drm/gem/mod.rs
+index eb6ab79dd1f1..a0735f6baac0 100644
+--- a/rust/kernel/drm/gem/mod.rs
++++ b/rust/kernel/drm/gem/mod.rs
+@@ -130,8 +130,8 @@ fn pages_changed(_obj: &DriverAllocImpl<Self>, _resident: usize) {
+         build_error!(crate::error::VTABLE_DEFAULT_ERROR)
+     }
+ 
+-    /// Arguments for an object that the DRM core allocates on the driver's behalf, such as a
+-    /// dma-buf imported from another device or a dumb buffer.
++    /// Arguments for an object that the DRM core allocates on the driver's behalf: a dma-buf
++    /// imported from another device.
+     ///
+     /// The shmem helpers build the driver data of such an object from these arguments. If the
+     /// core then fails to initialize the object, it frees it without dropping the driver data.
+diff --git a/rust/kernel/drm/gem/shmem.rs b/rust/kernel/drm/gem/shmem.rs
+index ed8dad936d43..5e08d987a01c 100644
+--- a/rust/kernel/drm/gem/shmem.rs
++++ b/rust/kernel/drm/gem/shmem.rs
+@@ -573,7 +573,7 @@ pub fn is_external(&self) -> bool {
+     }
+ 
+     /// `gem_create_object` callback, for the objects the DRM core allocates on the driver's
+-    /// behalf (dma-buf imports and dumb buffers) before it initializes their shmem part.
++    /// behalf (dma-buf imports) before it initializes their shmem part.
+     ///
+     /// Every GEM object of the driver is taken to be an `Object<T>`, these included, so build one
+     /// with the driver data from [`DriverObject::core_object_args`].
+@@ -821,7 +821,7 @@ impl<T: DriverObject> driver::AllocImpl for Object<T> {
+         prime_handle_to_fd: None,
+         prime_fd_to_handle: None,
+         gem_prime_import: None,
+-        // The core creates imported and dumb objects through `gem_create_object`. Without it they
++        // The core creates imported objects through `gem_create_object`. Without it they
+         // would be bare `drm_gem_shmem_object`s, which every handle lookup still treats as an
+         // `Object<T>`: offer them only to drivers that can allocate the whole object.
+         gem_prime_import_sg_table: if T::HAS_CORE_OBJECT_ARGS {
+@@ -829,11 +829,10 @@ impl<T: DriverObject> driver::AllocImpl for Object<T> {
+         } else {
+             None
+         },
+-        dumb_create: if T::HAS_CORE_OBJECT_ARGS {
+-            Some(bindings::drm_gem_shmem_dumb_create)
+-        } else {
+-            None
+-        },
++        // No dumb buffers. They are a KMS interface that the core offers on the primary node of
++        // any driver that sets this, and it would build them from `core_object_args`, which
++        // describes an import: memory that the driver does not count against its client.
++        dumb_create: None,
+         dumb_map_offset: None,
+     };
+ }

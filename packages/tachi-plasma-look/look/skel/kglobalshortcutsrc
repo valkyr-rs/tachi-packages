@@ -1,0 +1,5 @@
+# Tachi: Super+Space opens the quick launcher (KRunner), as well as KDE's own
+# Alt+Space and Alt+F2. KDE reads shortcuts only from each account's own
+# file, so this goes into new accounts' settings.
+[services][org.kde.krunner.desktop]
+_launch=Meta+Space\tAlt+Space\tAlt+F2\tSearch

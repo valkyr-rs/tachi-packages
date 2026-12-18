@@ -1,0 +1,51 @@
+# Tachi's C version of snap-pac (wesbarnett/snap-pac 3.0.1, GPL-2.0-or-later),
+# the pacman hooks that take a snapper snapshot before and after every
+# update. Same hook files, settings file, snapper options and output, but the
+# hook script is a small C program, so updates no longer start Python.
+pkgname=tachi-snap-pac
+pkgver=3.0.1
+pkgrel=2
+pkgdesc='Pacman hooks that take snapper snapshots before and after updates (C version of snap-pac)'
+arch=('aarch64')
+license=('GPL-2.0-or-later')
+url='https://github.com/wesbarnett/snap-pac'
+depends=('snapper' 'pacman')
+provides=("snap-pac=3.0.1")
+conflicts=('snap-pac')
+replaces=('snap-pac')
+backup=('etc/snap-pac.ini')
+source=(tachi-snap-pac.c
+        tachi-snap-pac-test.c
+        05-snap-pac-pre.hook
+        10-snap-pac-removal.hook
+        zz-snap-pac-post.hook
+        snap-pac.ini
+        LICENSE)
+sha256sums=('375d7ddc37db796e7021c8f2bd7c3e3e1de8523ecf2208c2830a6997ec2dde3d'
+            '8cc1358be9a566493520aaf43dc3351b65a3a2fc10ac1cc03a08d675a769d6e9'
+            'b59da44a5617968f5bdde331797fcdd50ab89ee5c28c917d9580a81f7ad65137'
+            'ab51301b5a2795ef3bbd1e2895ebf202272cb6e3ee2cf08c013dcf02a480f3af'
+            'c8a53bc0655b30be1aa412f9de1d70c2310daafd391aa1a34f5b6749781598c3'
+            'a5f25df10df696a7cf8fe548372490d44d53959ff7edf74bf1997151ad7ae6b4'
+            'db296f2f7f35bca3a174efb0eb392b3b17bd94b341851429a3dff411b1c2fc73')
+
+build() {
+  cc $CFLAGS $CPPFLAGS -Wall -Wextra $LDFLAGS -o snap-pac tachi-snap-pac.c
+}
+
+check() {
+  # Unit tests plus whole-hook runs, with the test program standing in for
+  # snapper, so no real snapshot is ever taken.
+  cc $CFLAGS $CPPFLAGS -Wall -Wextra $LDFLAGS -o tachi-snap-pac-test tachi-snap-pac-test.c
+  ./tachi-snap-pac-test
+}
+
+package() {
+  # Same path as snap-pac's script, so the hooks (and anything else that
+  # calls it) work unchanged.
+  install -Dm755 snap-pac "$pkgdir/usr/share/libalpm/scripts/snap-pac"
+  install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks/" \
+    05-snap-pac-pre.hook 10-snap-pac-removal.hook zz-snap-pac-post.hook
+  install -Dm644 snap-pac.ini "$pkgdir/etc/snap-pac.ini"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Category": "Appearance",
+        "Description": "Soft, even rounded corners on app windows",
+        "EnabledByDefault": true,
+        "License": "GPL",
+        "Name": "Tachi Corners"
+    },
+    "org.kde.kwin.effect": {
+        "internal": false
+    }
+}

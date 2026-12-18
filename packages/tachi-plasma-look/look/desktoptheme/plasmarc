@@ -1,0 +1,9 @@
+# Tachi's Plasma style: Tachi draws its own top bar and dock; menus, pop-ups
+# and everything else are Garuda's Mokka style (linked in by the package).
+# No blur: KDE blurs the whole bar behind panels, which shows as a strip
+# across the top and a box behind the dock.
+[Settings]
+FallbackTheme=default
+
+[BlurBehindEffect]
+enabled=false

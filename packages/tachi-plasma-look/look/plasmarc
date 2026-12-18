@@ -1,0 +1,8 @@
+# Tachi's own panel style (flat, solid, rounded dock); the rest comes from
+# Plasma's default theme, in Tachi's colours.
+[Theme]
+name=tachi
+
+# No hover tooltips on the top bar or dock.
+[PlasmaToolTips]
+Delay=-1

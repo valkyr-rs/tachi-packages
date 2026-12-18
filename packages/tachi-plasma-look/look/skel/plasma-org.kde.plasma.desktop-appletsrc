@@ -1,0 +1,145 @@
+# Tachi's layout, Omarchy and macOS mixed: a thin top bar (Tachi menu and the
+# open app's menus on the left, clock in the middle, tray on the right) and a dock at the bottom, centred, sized
+# to its icons, ending in the Bin.
+
+# Menu bar
+[Containments][2]
+formfactor=2
+immutability=1
+lastScreen=0
+location=3
+plugin=org.kde.panel
+wallpaperplugin=org.kde.image
+
+[Containments][2][General]
+AppletOrder=3;60;5;7;50;6
+
+[Containments][2][Applets][3]
+immutability=1
+plugin=org.kde.plasma.kickoff
+
+[Containments][2][Applets][3][Configuration][General]
+menuLabel=Tachi
+favorites=preferred://browser,systemsettings.desktop,org.kde.dolphin.desktop,io.github.kolunmi.Bazaar.desktop
+icon=/usr/share/pixmaps/tachi-logo.png
+
+# The open app's menus (File, Edit, View...), next to the Tachi menu.
+[Containments][2][Applets][60]
+immutability=1
+plugin=org.kde.plasma.appmenu
+
+[Containments][2][Applets][5]
+immutability=1
+plugin=org.kde.plasma.panelspacer
+
+[Containments][2][Applets][50]
+immutability=1
+plugin=org.kde.plasma.panelspacer
+
+[Containments][2][Applets][6]
+immutability=1
+plugin=org.kde.plasma.systemtray
+
+# Tray items that load. Known but left out (Plasma would otherwise add
+# them): the input-method switcher (Tachi ships no input method) and the
+# accessibility dwell clicker. Rarely needed ones sit behind the arrow;
+# Wi-Fi, Bluetooth, volume, battery and notifications stay in view.
+[Containments][2][Applets][6][General]
+extraItems=org.kde.plasma.cameraindicator,org.kde.plasma.printmanager,org.kde.plasma.bluetooth,org.kde.plasma.notifications,org.kde.plasma.networkmanagement,org.kde.plasma.volume,org.kde.plasma.devicenotifier,org.kde.plasma.keyboardlayout,org.kde.plasma.clipboard,org.kde.plasma.brightness,org.kde.plasma.mediacontroller,org.kde.kscreen,org.kde.plasma.battery
+knownItems=org.kde.plasma.cameraindicator,org.kde.plasma.printmanager,org.kde.plasma.manage-inputmethod,org.kde.plasma.bluetooth,org.kde.plasma.notifications,org.kde.plasma.networkmanagement,org.kde.plasma.volume,org.kde.plasma.devicenotifier,org.kde.plasma.keyboardlayout,org.kde.plasma.clipboard,org.kde.plasma.brightness,org.kde.plasma.mediacontroller,org.kde.kscreen,org.kde.plasma.dwellclicker,org.kde.plasma.battery
+hiddenItems=org.kde.plasma.printmanager,org.kde.plasma.clipboard,org.kde.kscreen,steam
+
+# Every tray item has its own fixed number (20 and up), so Plasma never
+# numbers one itself and collides with the bars' own numbers.
+[Containments][2][Applets][6][Applets][20]
+immutability=1
+plugin=org.kde.plasma.cameraindicator
+
+[Containments][2][Applets][6][Applets][21]
+immutability=1
+plugin=org.kde.plasma.printmanager
+
+[Containments][2][Applets][6][Applets][22]
+immutability=1
+plugin=org.kde.plasma.bluetooth
+
+[Containments][2][Applets][6][Applets][23]
+immutability=1
+plugin=org.kde.plasma.notifications
+
+[Containments][2][Applets][6][Applets][24]
+immutability=1
+plugin=org.kde.plasma.networkmanagement
+
+[Containments][2][Applets][6][Applets][25]
+immutability=1
+plugin=org.kde.plasma.volume
+
+[Containments][2][Applets][6][Applets][26]
+immutability=1
+plugin=org.kde.plasma.devicenotifier
+
+[Containments][2][Applets][6][Applets][27]
+immutability=1
+plugin=org.kde.plasma.keyboardlayout
+
+[Containments][2][Applets][6][Applets][28]
+immutability=1
+plugin=org.kde.plasma.clipboard
+
+[Containments][2][Applets][6][Applets][29]
+immutability=1
+plugin=org.kde.plasma.brightness
+
+[Containments][2][Applets][6][Applets][30]
+immutability=1
+plugin=org.kde.plasma.mediacontroller
+
+[Containments][2][Applets][6][Applets][31]
+immutability=1
+plugin=org.kde.kscreen
+
+[Containments][2][Applets][6][Applets][32]
+immutability=1
+plugin=org.kde.plasma.battery
+
+# Battery with its percentage, as macOS can show.
+[Containments][2][Applets][6][Applets][32][Configuration][General]
+showPercentage=true
+
+[Containments][2][Applets][7]
+immutability=1
+plugin=org.kde.plasma.digitalclock
+
+# Date beside the time ("Fri 18 Dec"), same size and weight.
+[Containments][2][Applets][7][Configuration][Appearance]
+autoFontAndSize=false
+fontSize=12
+fontWeight=500
+showDate=true
+dateDisplayFormat=BesideTime
+dateFormat=custom
+customDateFormat=ddd d MMM
+
+# Dock
+[Containments][8]
+formfactor=2
+immutability=1
+lastScreen=0
+location=4
+plugin=org.kde.panel
+wallpaperplugin=org.kde.image
+
+[Containments][8][General]
+AppletOrder=4;9
+
+[Containments][8][Applets][4]
+immutability=1
+plugin=org.kde.plasma.icontasks
+
+[Containments][8][Applets][4][Configuration][General]
+launchers=applications:systemsettings.desktop,applications:io.github.kolunmi.Bazaar.desktop,preferred://filemanager,preferred://browser,applications:dev.zed.Zed.desktop,applications:kitty.desktop,applications:steam.desktop
+
+[Containments][8][Applets][9]
+immutability=1
+plugin=org.kde.plasma.trash

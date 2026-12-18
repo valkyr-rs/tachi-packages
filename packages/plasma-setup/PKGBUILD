@@ -1,0 +1,85 @@
+# Tachi's Plasma Setup: Aurora's recipe (alarm-aurora packages/plasma-setup)
+# with Tachi's look, to match the Tachi Installer: its purple backdrop behind
+# the welcome screen, "Welcome to Tachi", Tachi's logo on the last screen,
+# its orchid colour, and always dark (no Breeze light/dark page, which would
+# swap Tachi's look for KDE's Breeze). Same name, so [tachi], above
+# [aurora], supplies it.
+
+pkgname=plasma-setup
+pkgver=6.8.1
+_dirver=$(echo $pkgver | cut -d. -f1-3)
+pkgrel=3
+pkgdesc='First-run setup wizard for KDE Plasma that creates the initial user account'
+arch=(aarch64)
+url='https://invent.kde.org/plasma/plasma-setup'
+license=(BSD-2-Clause
+         CC0-1.0
+         GPL-2.0-or-later
+         GPL-3.0-or-later
+         LGPL-2.0-or-later
+         LGPL-2.1-or-later
+         'LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL')
+depends=(glibc
+         tachi-branding # tachi-logo icon and picture
+         kauth
+         kconfig
+         kcoreaddons
+         ki18n
+         kirigami
+         kirigami-addons
+         kitemmodels
+         kpackage
+         kwindowsystem
+         libgcc
+         libkscreen
+         libstdc++
+         plasma-desktop # kcm_keyboard and kicker QML modules
+         plasma-nm # network QML module
+         plasma-workspace # libkworkspace and the time zone selector
+         polkit
+         qt6-base
+         qt6-declarative
+         qt6-location # time zone map
+         qt6-svg
+         shadow # useradd, usermod, chpasswd
+         systemd)
+makedepends=(extra-cmake-modules)
+backup=(etc/xdg/plasmasetuprc)
+# The release signature is from Bhushan Shah's KDE release key
+# 0AAC775BB6437A8D9AF7A3ACFE0784117FBCE11D (signing subkey
+# B3CB366552540BE06EE9AD9711968C44928CAEFC); the digest pins those bytes.
+source=(https://download.kde.org/stable/plasma/$_dirver/$pkgname-$pkgver.tar.xz
+        0001-tmpfiles-keep-the-setup-user-s-files-non-executable.patch
+        0002-tachi-look.patch
+        tachi-backdrop.jpg
+        tachi-setup-colours.conf)
+sha256sums=('58087cecf651dfa4cbb43f96dfa0866cdf36f23fc25c88ab94574a577f90d28c'
+            '226e8b0506beef413abf5d8847adad44123793e097dbc6d0a1c2685c13158ea8'
+            '395175bbd739dd927a5f92b2266b8a7c2e13af6994f38cc6490dd8aba3a84041'
+            '3cdecb41fcbf0d70afbd6cee8cb6250f9c1bed0aacaec425475db703c8ec694d'
+            '5dfa203a88a4efe3aa89c6e2601200061dd6748a06f080f6a11c398d2ab613f5')
+
+prepare() {
+  # The setup user's autostart entry must not be executable: systemd's
+  # autostart generator warns about it on every boot until setup completes.
+  patch -d $pkgname-$pkgver -p1 < 0001-tmpfiles-keep-the-setup-user-s-files-non-executable.patch
+  # Tachi's look (see the top of this file).
+  patch -d $pkgname-$pkgver -p1 < 0002-tachi-look.patch
+}
+
+build() {
+  cmake -B build -S $pkgname-$pkgver \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DKDE_INSTALL_LIBEXECDIR=lib \
+    -DBUILD_TESTING=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 $pkgname-$pkgver/LICENSES/LicenseRef-KDE-Accepted-LGPL.txt -t "$pkgdir/usr/share/licenses/$pkgname/"
+  # Tachi: the installer's backdrop for the welcome screen, and the orchid
+  # colour for the setup session (see the files).
+  install -Dm644 tachi-backdrop.jpg "$pkgdir/usr/share/plasma-setup/tachi-backdrop.jpg"
+  install -Dm644 tachi-setup-colours.conf "$pkgdir/usr/lib/tmpfiles.d/plasma-setup-tachi.conf"
+}

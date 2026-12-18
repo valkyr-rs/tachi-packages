@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "The Tachi project" }],
+        "Description": "Tachi's panels: Tachi's top bar and dock, with Garuda's Mokka style for menus and pop-ups",
+        "Id": "tachi",
+        "License": "GPL-2.0-or-later",
+        "Name": "Tachi"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

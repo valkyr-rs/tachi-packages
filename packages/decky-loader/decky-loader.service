@@ -1,0 +1,15 @@
+[Unit]
+Description=Decky Loader (Steam plugins)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Restart=always
+RestartSec=5
+KillMode=process
+TimeoutStopSec=15
+ExecStart=/usr/lib/decky-loader/decky-loader-start
+
+[Install]
+WantedBy=multi-user.target

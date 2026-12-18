@@ -1,0 +1,12 @@
+[kdeglobals][General]
+ColorScheme=Tachi
+AccentColor=196,167,231
+
+[kdeglobals][Icons]
+Theme=Slot-Ars-Dark-Icons
+
+[kdeglobals][KDE]
+widgetStyle=Breeze
+
+[plasmarc][Theme]
+name=tachi

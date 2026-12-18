@@ -1,0 +1,44 @@
+[org.kde.kdecoration2]
+BorderSize=Tiny
+BorderSizeAuto=false
+
+# Everything appears instantly: no window or popup animations.
+[Plugins]
+blurEnabled=false
+tachiblurEnabled=true
+tachicornersEnabled=true
+tachifocusblurEnabled=true
+slidingpopupsEnabled=false
+slidingnotificationsEnabled=false
+windowapertureEnabled=false
+slideEnabled=false
+squashEnabled=false
+scaleEnabled=false
+maximizeEnabled=false
+fadingpopupsEnabled=false
+# Visual bell flash: Tachi uses no visual bell, so it would never show.
+systembellEnabled=false
+# No glow in a screen corner when the pointer reaches it (it showed over
+# the Tachi menu button).
+screenedgeEnabled=false
+dialogparentEnabled=false
+loginEnabled=false
+logoutEnabled=false
+sessionquitEnabled=false
+fullscreenEnabled=false
+frozenappEnabled=false
+dimscreenEnabled=false
+blendchangesEnabled=false
+startupfeedbackEnabled=false
+screentransformEnabled=false
+
+# Five desktops in a row (switch from the overview, Super+W).
+[Desktops]
+Number=5
+Rows=1
+
+# Full, neutral screen colour: Aurora's KWin warms the screen to match the
+# room's light (down to 5000 K, like True Tone), which made everything look
+# dim and yellow. Off by default; Night Light still works when turned on.
+[NightColor]
+AmbientWhitePoint=false

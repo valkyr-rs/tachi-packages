@@ -1,0 +1,37 @@
+# Slot-Ars-Dark-Icons by L4ki: Tachi's icon set.
+# From the KDE Store (https://store.kde.org/p/2377209), GPL-3.0, the same
+# licence as L4ki's Slot themes (https://github.com/L4ki/Slot-Plasma-Themes).
+# The pack isn't in that GitHub project, and the store blocks automated
+# downloads, so Tachi keeps a copy here, taken as released on 18 Dec 2026.
+pkgname=slot-ars-dark-icons
+pkgver=20261218
+pkgrel=4
+pkgdesc='Slot-Ars-Dark-Icons, an icon set for dark desktops, by L4ki'
+arch=('any')
+license=('GPL-3.0-only')
+url='https://store.kde.org/p/2377209'
+# Icons it doesn't have come from Breeze Dark.
+# gtk-update-icon-cache brings the pacman hook that builds the icon look-up
+# file (icon-theme.cache) on install, so apps find icons fast.
+depends=('breeze-icons' 'gtk-update-icon-cache')
+source=('Slot-Ars-Dark-Icons.tar.zst' 'LICENSE')
+sha256sums=('c2500184b69fa3e425a16568d8734fb194f9c6a87b510c45f1ff7b70d212d89a'
+            'fb981668c18a279e285fc4d83fba1e836cc84dd4daa73c9697d3cfd2d8aca6e0')
+
+package() {
+  install -d "$pkgdir/usr/share/icons"
+  cp -a Slot-Ars-Dark-Icons "$pkgdir/usr/share/icons/"
+  # A lookup cache left over from the copy; the system builds a fresh one.
+  rm -f "$pkgdir/usr/share/icons/Slot-Ars-Dark-Icons/.icon-theme.cache"
+  # Tachi: System Settings uses the pack's purple toggle switch, as Garuda's
+  # does, instead of the pack's slider icon (which looks like KDE's own).
+  local apps="$pkgdir/usr/share/icons/Slot-Ars-Dark-Icons/apps/scalable"
+  # Two stray files whose names no app can ask for (a space, a comma); they
+  # also stop the icon look-up file from being built.
+  rm -f "$apps/chat 1.svg" "$apps/org,gnome.Games.svg"
+  ln -sf app.drey.Toggle.svg "$apps/preferences-system.svg"
+  ln -sf app.drey.Toggle.svg "$apps/systemsettings.svg"
+  # Bazaar (Tachi's app store) has no icon in the pack: use its App Store one.
+  ln -sf Appstore.svg "$apps/io.github.kolunmi.Bazaar.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

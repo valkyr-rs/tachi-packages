@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Garuda Mokka tab bar (CC BY-SA 4.0, by FGD for Garuda Linux), changed for Tachi:
+     no highlight behind the selected tab. Shared under the same licence. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:cc="http://creativecommons.org/ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" width="48" height="48" id="svg2" version="1.1" inkscape:version="1.2 (dc2aedaf03, 2022-05-15)" sodipodi:docname="tabbar.svgz">
+  <sodipodi:namedview id="base" pagecolor="#4c5257" bordercolor="#666666" borderopacity="1.0" inkscape:pageopacity="1" inkscape:pageshadow="2" inkscape:zoom="9.5163008" inkscape:cx="29.265574" inkscape:cy="23.170768" inkscape:document-units="px" inkscape:current-layer="layer1" showgrid="true" inkscape:snap-global="true" inkscape:window-width="1366" inkscape:window-height="726" inkscape:window-x="0" inkscape:window-y="0" inkscape:window-maximized="1" inkscape:pagecheckerboard="0" inkscape:showpageshadow="2" inkscape:deskcolor="#4c5257">
+    <inkscape:grid type="xygrid" id="grid2985" empspacing="5" visible="true" enabled="true" snapvisiblegridlinesonly="true" color="#0000ff" opacity="0.01960784" empcolor="#0000ff" empopacity="0.03921569" originx="0" originy="0" />
+  </sodipodi:namedview>
+  <defs id="defs4">
+    <style id="current-color-scheme" type="text/css">.ColorScheme-Text {
+        color:#31363b;
+        stop-color:#31363b;
+      }
+      .ColorScheme-Background {
+        color:#eff0f1;
+        stop-color:#eff0f1;
+      }
+      .ColorScheme-Highlight {
+        color:#3daee9;
+        stop-color:#3daee9;
+      }
+      .ColorScheme-ViewText {
+        color:#31363b;
+        stop-color:#31363b;
+      }
+      .ColorScheme-ViewBackground {
+        color:#fcfcfc;
+        stop-color:#fcfcfc;
+      }
+      .ColorScheme-ViewHover {
+        color:#93cee9;
+        stop-color:#93cee9;
+      }
+      .ColorScheme-ViewFocus{
+        color:#3daee9;
+        stop-color:#3daee9;
+      }
+      .ColorScheme-ButtonText {
+        color:#31363b;
+        stop-color:#31363b;
+      }
+      .ColorScheme-ButtonBackground {
+        color:#eff0f1;
+        stop-color:#eff0f1;
+      }
+      .ColorScheme-ButtonHover {
+        color:#93cee9;
+        stop-color:#93cee9;
+      }
+      .ColorScheme-ButtonFocus{
+        color:#3daee9;
+        stop-color:#3daee9;
+      }</style>
+  </defs>
+  <metadata id="metadata7">
+    <rdf:RDF>
+      <cc:Work rdf:about="">
+        <dc:format>image/svg+xml</dc:format>
+        <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
+      </cc:Work>
+    </rdf:RDF>
+  </metadata>
+  <g inkscape:label="Layer 1" inkscape:groupmode="layer" id="layer1">
+    <g id="g3195" opacity="0.6" fill="currentColor" class="ColorScheme-ButtonFocus">
+      <g id="north-active-tab-top" transform="matrix(0.25,0,0,1.3333161,3.25,-1213.7977)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="matrix(0,-1,-1,0,0,0)" x="-916.35999" y="-51" width="6" height="32" fill="currentColor" id="rect2" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="north-active-tab-topleft" transform="matrix(0.66666666,0,0,0.66666606,-8.6666667,-606.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 25,910.36 c -6.648,0 -12,5.352 -12,12 h 12 v -10 z" fill="currentColor" id="path5" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="north-active-tab-topright" transform="matrix(0.66666666,0,0,0.66666606,-14,-606.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,910.36 v 12 h 12 c 0,-6.648 -5.352,-12 -12,-12 z" fill="currentColor" id="path8" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="north-active-tab-bottom" transform="matrix(0.25,0,0,1.3333209,3.25,-1248.4682)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="rotate(90)" x="948.35999" y="-51" width="6" height="32" fill="currentColor" id="rect11" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="north-active-tab-bottomleft" transform="matrix(0.66666666,0,0,0.66666581,-8.6666667,-612.23919)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 13,942.36 c 0,6.648 5.352,12 12,12 v -12 H 15 Z" fill="currentColor" id="path14" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="north-active-tab-bottomright" transform="matrix(0.66666666,0,0,0.66666581,-14,-637.83899)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,980.75968 v 12 c 6.648,0 12,-5.352 12,-12 H 47 Z" fill="currentColor" id="path17" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="north-active-tab-left" transform="matrix(1.3333174,0,0,0.24999564,-17.333126,-221.08603)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="scale(-1,1)" x="-19" y="916.35999" width="6" height="32" fill="currentColor" id="rect20" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="north-active-tab-right" transform="matrix(1.3333174,0,0,0.24999564,-51.999186,-221.08601)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect x="51" y="916.35999" width="6" height="32" fill="currentColor" id="rect23" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <rect id="north-active-tab-center" x="8" y="8.0001097" width="8" height="7.9998608" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      <g id="south-active-tab-top" transform="matrix(0.25,0,0,1.3333161,27.25,-1189.7977)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="matrix(0,-1,-1,0,0,0)" x="-916.35999" y="-51" width="6" height="32" fill="currentColor" id="rect32" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="south-active-tab-topleft" transform="matrix(0.66666666,0,0,0.66666606,15.333334,-582.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 25,910.36 c -6.648,0 -12,5.352 -12,12 h 12 v -10 z" fill="currentColor" id="path35" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="south-active-tab-topright" transform="matrix(0.66666666,0,0,0.66666606,10,-582.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,910.36 v 12 h 12 c 0,-6.648 -5.352,-12 -12,-12 z" fill="currentColor" id="path38" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="south-active-tab-bottom" transform="matrix(0.25,0,0,1.3333161,27.25,-1224.4637)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="rotate(90)" x="948.35999" y="-51" width="6" height="32" fill="currentColor" id="rect41" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="south-active-tab-bottomleft" transform="matrix(0.66666666,0,0,0.66666606,15.333334,-588.23944)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 13,942.36 c 0,6.648 5.352,12 12,12 v -12 H 15 Z" fill="currentColor" id="path44" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="south-active-tab-bottomright" transform="matrix(0.66666666,0,0,0.66666606,10,-588.23944)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,942.36 v 12 c 6.648,0 12,-5.352 12,-12 H 47 Z" fill="currentColor" id="path47" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="south-active-tab-left" transform="matrix(1.3333174,0,0,0.24999582,6.6668746,-197.08619)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="scale(-1,1)" x="-19" y="916.35999" width="6" height="32" fill="currentColor" id="rect50" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="south-active-tab-right" transform="matrix(1.3333174,0,0,0.24999582,-27.999185,-197.08619)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect x="51" y="916.35999" width="6" height="32" fill="currentColor" id="rect53" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <rect id="south-active-tab-center" x="32" y="32.000111" width="8" height="7.999866" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      <g id="west-active-tab-top" transform="matrix(0.25,0,0,1.3333161,3.25,-1189.7977)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="matrix(0,-1,-1,0,0,0)" x="-916.35999" y="-51" width="6" height="32" id="rect61" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="west-active-tab-topleft" transform="matrix(0.66666666,0,0,0.66666606,-8.6666667,-582.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 25,910.36 c -6.648,0 -12,5.352 -12,12 h 12 v -10 z" id="path64" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="west-active-tab-topright" transform="matrix(0.66666666,0,0,0.66666606,-14,-582.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,910.36 v 12 h 12 c 0,-6.648 -5.352,-12 -12,-12 z" id="path67" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="west-active-tab-bottom" transform="matrix(0.25,0,0,1.3333324,3.25,-1224.4791)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="rotate(90)" x="948.35999" y="-51" width="6" height="32" id="rect70" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="west-active-tab-bottomleft" transform="matrix(0.66666666,0,0,0.66665021,-8.6666667,-588.22449)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 13,942.36 c 0,6.648 5.352,12 12,12 v -12 H 15 Z" id="path73" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="west-active-tab-bottomright" transform="matrix(0.66666666,0,0,0.66666621,-14,-588.23959)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,942.36 v 12 c 6.648,0 12,-5.352 12,-12 H 47 Z" fill="currentColor" id="path76" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="west-active-tab-left" transform="matrix(1.3333174,0,0,0.24999626,-17.333126,-197.0866)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="scale(-1,1)" x="-19" y="916.35999" width="6" height="32" fill="currentColor" id="rect79" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="west-active-tab-right" transform="matrix(1.3333174,0,0,0.24999626,-51.999186,-197.0866)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect x="51" y="916.35999" width="6" height="32" fill="currentColor" id="rect82" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <rect id="west-active-tab-center" x="8" y="32.000092" width="8" height="7.9998803" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      <g id="east-active-tab-top" transform="matrix(0.25,0,0,1.3333161,27.25,-1213.7977)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="matrix(0,-1,-1,0,0,0)" x="-916.35999" y="-51" width="6" height="32" fill="currentColor" id="rect90" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="east-active-tab-topleft" transform="matrix(0.66666666,0,0,0.66666606,15.333334,-606.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 25,910.36 c -6.648,0 -12,5.352 -12,12 h 12 v -10 z" fill="currentColor" id="path93" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="east-active-tab-topright" transform="matrix(0.66666666,0,0,0.66666606,10,-606.90614)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,910.36 v 12 h 12 c 0,-6.648 -5.352,-12 -12,-12 z" fill="currentColor" id="path96" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="east-active-tab-bottom" transform="matrix(0.25,0,0,1.3333316,27.25,-1248.4783)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="rotate(90)" x="948.35999" y="-51" width="6" height="32" fill="currentColor" id="rect99" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="east-active-tab-bottomleft" transform="matrix(0.66666666,0,0,0.66666581,15.333334,-612.23919)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 13,942.36 c 0,6.648 5.352,12 12,12 v -12 H 15 Z" fill="currentColor" id="path102" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="east-active-tab-bottomright" transform="matrix(0.66666666,0,0,0.66666581,10,-612.23919)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <path d="m 45,942.36 v 12 c 6.648,0 12,-5.352 12,-12 H 47 Z" fill="currentColor" id="path105" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="east-active-tab-left" transform="matrix(1.3333174,0,0,0.24999564,6.6668746,-221.08603)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect transform="scale(-1,1)" x="-19" y="916.35999" width="6" height="32" fill="currentColor" id="rect108" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <g id="east-active-tab-right" transform="matrix(1.3333174,0,0,0.24999564,-27.999185,-221.08603)" style="opacity:0;fill-opacity:0;stroke-opacity:0">
+        <rect x="51" y="916.35999" width="6" height="32" fill="currentColor" id="rect111" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+      </g>
+      <rect id="east-active-tab-center" x="32" y="8.0000839" width="8" height="7.9998608" fill="currentColor" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <rect id="north-focus-hint-right-margin" transform="scale(-1)" x="-24.000658" y="-12.000282" width="2" height="2" fill="#4e9a06" />
+    <rect id="north-focus-hint-left-margin" transform="scale(-1)" x="-2.0006588" y="-12.000282" width="2" height="2" fill="#4e9a06" />
+    <rect id="north-focus-hint-bottom-margin" transform="scale(-1)" x="-13.0033" y="-24.000267" width="1.9999995" height="0.99999392" fill="#4e9a06" />
+    <rect id="north-focus-hint-top-margin" transform="scale(-1)" x="-13.003304" y="-1.0002899" width="2" height="0.99999553" fill="#4e9a06" />
+    <rect id="west-focus-hint-right-margin" transform="scale(-1)" x="-23.999338" y="-38.000305" width="2" height="2" fill="#4e9a06" />
+    <rect id="west-focus-hint-left-margin" transform="scale(-1)" x="-1.9993427" y="-38.000305" width="2" height="2" fill="#4e9a06" />
+    <rect id="west-focus-hint-bottom-margin" transform="scale(-1)" x="-12.999996" y="-48.000267" width="2" height="0.99999082" fill="#4e9a06" />
+    <rect id="west-focus-hint-top-margin" transform="scale(-1)" x="-12.999996" y="-25.000267" width="2" height="0.99999237" fill="#4e9a06" />
+    <rect id="south-focus-hint-right-margin" transform="scale(-1)" x="-47.99934" y="-38.00032" width="2" height="2" fill="#4e9a06" />
+    <rect id="south-focus-hint-left-margin" transform="scale(-1)" x="-25.999338" y="-38.00032" width="2" height="2" fill="#4e9a06" />
+    <rect id="south-focus-hint-bottom-margin" transform="scale(-1)" x="-36.999992" y="-48.000275" width="2" height="0.99999082" fill="#4e9a06" />
+    <rect id="south-focus-hint-top-margin" transform="scale(-1)" x="-36.999992" y="-25.000259" width="2" height="0.99999237" fill="#4e9a06" />
+    <rect id="east-focus-hint-right-margin" transform="scale(-1)" x="-48.00066" y="-12.000305" width="2" height="2" fill="#4e9a06" />
+    <rect id="east-focus-hint-left-margin" transform="scale(-1)" x="-26.000658" y="-12.000305" width="2" height="2" fill="#4e9a06" />
+    <rect id="east-focus-hint-bottom-margin" transform="scale(-1)" x="-37.003296" y="-24.000275" width="1.9999995" height="0.99999392" fill="#4e9a06" />
+    <rect id="east-focus-hint-top-margin" transform="scale(-1)" x="-37.003304" y="-1.0002854" width="2" height="0.99999553" fill="#4e9a06" />
+    <rect id="hint-stretch-borders" height="2" rx="2.0434783" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="2" x="-1.9999994" y="-2" />
+  </g>
+</svg>

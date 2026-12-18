@@ -1,0 +1,23 @@
+[General]
+TerminalApplication=kitty
+TerminalService=kitty.desktop
+AccentColor=196,167,231
+XftAntialias=true
+XftHintStyle=hintslight
+XftSubPixel=none
+font=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+menuFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+toolBarFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+smallestReadableFont=Inter,8,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
+
+[Icons]
+Theme=Slot-Ars-Dark-Icons
+
+[KDE]
+LookAndFeelPackage=org.tachi.desktop
+AnimationDurationFactor=0
+# No divider lines or thin outlines anywhere.
+frameContrast=0
+
+[WM]
+activeFont=Inter,10,-1,5,400,0,0,0,0,0,0,0,0,0,0,1

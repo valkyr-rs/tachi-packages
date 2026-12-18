@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Category": "Appearance",
+        "Description": "Soft blur behind see-through app windows, such as Dolphin and Settings",
+        "EnabledByDefault": true,
+        "License": "GPL",
+        "Name": "Tachi Blur"
+    },
+    "org.kde.kwin.effect": {
+        "internal": false
+    }
+}

@@ -1,0 +1,5 @@
+[FeedbackStyle]
+BusyCursor=false
+
+[BusyCursorSettings]
+Bouncing=false

@@ -1,0 +1,96 @@
+# Tachi's Plasma look: the Tachi bar (one thin bar along the bottom),
+# Tachi's colours (dark plum with lavender) and thin
+# window frames with title bars that match the windows.
+pkgname=tachi-plasma-look
+pkgver=1
+pkgrel=7
+pkgdesc="Tachi's Plasma look-and-feel, colours and bar layout"
+arch=('any')
+license=('GPL-2.0-or-later')
+url='https://example.invalid/tachi'
+depends=('plasma-workspace' 'breeze' 'inter-font' 'keepassxc' 'oo7' 'slot-ars-dark-icons' 'plasma-theme-mokka')
+makedepends=('keepassxc' 'plasma-theme-mokka')
+# The glass was dropped from Tachi; installing this removes it.
+conflicts=('tachi-kwin-glass')
+replaces=('tachi-kwin-glass')
+backup=('etc/xdg/kdeglobals' 'etc/xdg/breezerc' 'etc/xdg/kwinrc' 'etc/xdg/klaunchrc' 'etc/xdg/kwinrulesrc' 'etc/xdg/kwalletrc' 'etc/xdg/baloofilerc' 'etc/xdg/xdg-desktop-portal/kde-portals.conf' 'etc/xdg/plasmarc' 'etc/xdg/kcminputrc')
+
+package() {
+  local dir="$pkgdir/usr/share/plasma/look-and-feel/org.tachi.desktop"
+  install -Dm644 "$startdir/look/metadata.json" "$dir/metadata.json"
+  install -Dm644 "$startdir/look/contents/defaults" "$dir/contents/defaults"
+  install -Dm644 "$startdir/look/Tachi.colors" "$pkgdir/usr/share/color-schemes/Tachi.colors"
+  # Tachi's panel style: its own top bar and dock, the rest from Garuda's Mokka.
+  local theme="$pkgdir/usr/share/plasma/desktoptheme/tachi"
+  install -Dm644 "$startdir/look/desktoptheme/metadata.json" "$theme/metadata.json"
+  install -Dm644 "$startdir/look/desktoptheme/plasmarc" "$theme/plasmarc"
+  # Solid, rounded dock; see-through top bar; a line under open apps in the dock.
+  install -Dm644 "$startdir/look/desktoptheme/solid/widgets/panel-background.svg" "$theme/solid/widgets/panel-background.svg"
+  install -Dm644 "$startdir/look/desktoptheme/widgets/panel-background.svg" "$theme/widgets/panel-background.svg"
+  install -Dm644 "$startdir/look/desktoptheme/translucent/widgets/panel-background.svg" "$theme/translucent/widgets/panel-background.svg"
+  install -Dm644 "$startdir/look/desktoptheme/widgets/tasks.svg" "$theme/widgets/tasks.svg"
+  # Mokka's tab bar without the highlight behind the selected tab (CC BY-SA 4.0).
+  install -Dm644 "$startdir/look/desktoptheme/widgets/tabbar.svg" "$theme/widgets/tabbar.svg"
+  # Mokka's text boxes without the bright look when clicked (CC BY-SA 4.0).
+  install -Dm644 "$startdir/look/desktoptheme/widgets/lineedit.svg" "$theme/widgets/lineedit.svg"
+  # Mokka's divider lines, made see-through (CC BY-SA 4.0).
+  install -Dm644 "$startdir/look/desktoptheme/widgets/line.svg" "$theme/widgets/line.svg"
+  # Mokka's pop-up background with a thin right edge, so the start menu's
+  # scrollbar is not under the resize edge (CC BY-SA 4.0).
+  install -Dm644 "$startdir/look/desktoptheme/dialogs/background.svg" "$theme/dialogs/background.svg"
+  for v in translucent opaque; do
+    install -Dm644 "$startdir/look/desktoptheme/$v/dialogs/background.svg" "$theme/$v/dialogs/background.svg"
+  done
+  # Everything else is Garuda's Mokka, linked in file by file (Plasma doesn't
+  # reliably fall back to another style): menus, pop-ups, tooltips, fields.
+  local mokka=/usr/share/plasma/desktoptheme/Mokka f
+  while IFS= read -r f; do
+    case "$f" in
+      metadata.json | plasmarc | colors | preview/* | */panel-background.* | widgets/tasks.* | widgets/tabbar.* | widgets/lineedit.* | widgets/line.* | */dialogs/background.* | dialogs/background.*) continue ;;
+    esac
+    install -d "$theme/$(dirname "$f")"
+    ln -s "$mokka/$f" "$theme/$f"
+  done < <(cd "$mokka" && find . -type f -printf '%P\n')
+  install -Dm644 "$startdir/look/plasmarc" "$pkgdir/etc/xdg/plasmarc"
+
+  # New accounts start with the Tachi bar: plain settings files, copied
+  # into each new home folder.
+  install -Dm644 "$startdir/look/skel/plasma-org.kde.plasma.desktop-appletsrc" \
+    "$pkgdir/etc/skel/.config/plasma-org.kde.plasma.desktop-appletsrc"
+  install -Dm644 "$startdir/look/skel/plasmashellrc" "$pkgdir/etc/skel/.config/plasmashellrc"
+  # A new account made by KDE's first-start setup starts with Tachi's look,
+  # not the Breeze look the setup copies in (see the file).
+  install -Dm644 "$startdir/look/tachi-new-account-look.sh" \
+    "$pkgdir/etc/xdg/plasma-workspace/env/tachi-new-account-look.sh"
+  # Super+Space: quick launcher.
+  install -Dm644 "$startdir/look/skel/kglobalshortcutsrc" "$pkgdir/etc/skel/.config/kglobalshortcutsrc"
+
+  # KeePassXC replaces KDE Wallet as the place apps keep passwords. It isn't
+  # started with the desktop: D-Bus starts it, in the tray, the first time an
+  # app asks for a password, and it answers from then on.
+  install -Dm644 "$startdir/look/skel/keepassxc.ini" "$pkgdir/etc/skel/.config/keepassxc/keepassxc.ini"
+  # Apps start KeePassXC through this, once a password database exists.
+  install -Dm755 "$startdir/look/keepassxc-on-demand" "$pkgdir/usr/lib/tachi/keepassxc-on-demand"
+  install -Dm644 "$startdir/look/org.freedesktop.secrets.service" \
+    "$pkgdir/usr/share/dbus-1/services/org.freedesktop.secrets.service"
+  # Flatpak apps' passwords go through oo7's Secret portal into KeePassXC,
+  # not to KDE Wallet (off on Tachi).
+  install -Dm644 "$startdir/look/kde-portals.conf" "$pkgdir/etc/xdg/xdg-desktop-portal/kde-portals.conf"
+
+  # Every account starts with Tachi's settings and colours.
+  install -dm755 "$pkgdir/etc/xdg"
+  {
+    cat "$startdir/look/kdeglobals.base"
+    printf '\n'
+    sed -n '/^\[ColorEffects/,$p' "$startdir/look/Tachi.colors" | sed '/^\[General\]/,/^$/d'
+  } > "$pkgdir/etc/xdg/kdeglobals"
+  install -Dm644 "$startdir/look/breezerc" "$pkgdir/etc/xdg/breezerc"
+  install -Dm644 "$startdir/look/kwinrc" "$pkgdir/etc/xdg/kwinrc"
+  # Trackpads scroll like macOS (natural scrolling).
+  install -Dm644 "$startdir/look/kcminputrc" "$pkgdir/etc/xdg/kcminputrc"
+  install -Dm644 "$startdir/look/klaunchrc" "$pkgdir/etc/xdg/klaunchrc"
+  install -Dm644 "$startdir/look/kwinrulesrc" "$pkgdir/etc/xdg/kwinrulesrc"
+  # KDE Wallet is switched off: it never opens, prompts or stores anything.
+  install -Dm644 "$startdir/look/kwalletrc" "$pkgdir/etc/xdg/kwalletrc"
+  install -Dm644 "$startdir/look/baloofilerc" "$pkgdir/etc/xdg/baloofilerc"
+}

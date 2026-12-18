@@ -1,0 +1,221 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Garuda Mokka text field (CC BY-SA 4.0, by FGD for Garuda Linux), changed for Tachi:
+     search and text boxes keep their calm look when clicked or hovered, so the
+     text stays readable. Shared under the same licence. -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" id="svg2" height="32" width="32" sodipodi:version="0.32" inkscape:version="1.4 (e7c3feb100, 2024-10-09)" sodipodi:docname="lineedit.svgz" inkscape:output_extension="org.inkscape.output.svgz.inkscape" inkscape:export-filename="/home/pinheiro/Documents/pics/estilo/plasma/wether.png" inkscape:export-xdpi="90" inkscape:export-ydpi="90" version="1.1">
+  <defs id="defs87">hover-hint-top-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="39.999001" /&gt;hover-hint-bottom-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="70" /&gt;hover-hint-left-margin"
+       width="2"
+       height="0.001"
+       x="-56"
+       y="-98.000999"
+       transform="rotate(-90)" /&gt;hover-hint-right-margin"
+       width="2"
+       height="0.001"
+       x="-56"
+       y="-18"
+       transform="rotate(-90)" /&gt;focus-hint-top-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="79.999001" /&gt;focus-hint-bottom-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="110" /&gt;focus-hint-left-margin"
+       width="2"
+       height="0.001"
+       x="-96"
+       y="-98.000999"
+       transform="rotate(-90)" /&gt;focus-hint-right-margin"
+       width="2"
+       height="0.001"
+       x="-96"
+       y="-18"
+       transform="rotate(-90)" /&gt;hover-hint-top-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="39.999001" /&gt;hover-hint-bottom-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="70" /&gt;hover-hint-left-margin"
+       width="2"
+       height="0.001"
+       x="-56"
+       y="-98.000999"
+       transform="rotate(-90)" /&gt;hover-hint-right-margin"
+       width="2"
+       height="0.001"
+       x="-56"
+       y="-18"
+       transform="rotate(-90)" /&gt;focus-hint-top-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="79.999001" /&gt;focus-hint-bottom-margin"
+       width="2"
+       height="0.001"
+       x="-58"
+       y="110" /&gt;focus-hint-left-margin"
+       width="2"
+       height="0.001"
+       x="-96"
+       y="-98.000999"
+       transform="rotate(-90)" /&gt;focus-hint-right-margin"
+       width="2"
+       height="0.001"
+       x="-96"
+       y="-18"
+       transform="rotate(-90)" /&gt;</defs>
+  <sodipodi:namedview id="namedview85" pagecolor="#ffffff" bordercolor="#666666" borderopacity="1.0" objecttolerance="10.0" gridtolerance="10.0" guidetolerance="10.0" inkscape:pageshadow="2" inkscape:pageopacity="0.0" inkscape:pagecheckerboard="0" showgrid="true" inkscape:current-layer="svg2" inkscape:blackoutopacity="0.0" inkscape:showpageshadow="2" inkscape:deskcolor="#d1d1d1" inkscape:zoom="6.7348999" inkscape:cx="-23.905329" inkscape:cy="45.286493" inkscape:window-width="2048" inkscape:window-height="1120" inkscape:window-x="0" inkscape:window-y="0" inkscape:window-maximized="1" showguides="false">
+    <inkscape:grid type="xygrid" id="grid926" originx="0" originy="0" spacingy="1" spacingx="1" units="px" />
+  </sodipodi:namedview>
+  <style id="current-color-scheme" type="text/css">.ColorScheme-Text {
+        color:#31363b;
+        stop-color:#31363b;
+      }
+      .ColorScheme-Background {
+        color:#eff0f1;
+        stop-color:#eff0f1;
+      }
+      .ColorScheme-Highlight {
+        color:#3daee9;
+        stop-color:#3daee9;
+      }
+      .ColorScheme-ViewText {
+        color:#31363b;
+        stop-color:#31363b;
+      }
+      .ColorScheme-ViewBackground {
+        color:#fcfcfc;
+        stop-color:#fcfcfc;
+      }
+      .ColorScheme-ViewHover {
+        color:#93cee9;
+        stop-color:#93cee9;
+      }
+      .ColorScheme-ViewFocus{
+        color:#3daee9;
+        stop-color:#3daee9;
+      }
+      .ColorScheme-ButtonText {
+        color:#31363b;
+        stop-color:#31363b;
+      }
+      .ColorScheme-ButtonBackground {
+        color:#eff0f1;
+        stop-color:#eff0f1;
+      }
+      .ColorScheme-ButtonHover {
+        color:#93cee9;
+        stop-color:#93cee9;
+      }
+      .ColorScheme-ButtonFocus{
+        color:#3daee9;
+        stop-color:#3daee9;
+      }</style>
+  <rect id="hint-focus-over-base" height="2.077126" rx="2.077126" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="2.0329318" x="-60" y="-14" />
+  <g id="g417" class="ColorScheme-Highlight" fill="currentColor" opacity="0.2" transform="translate(-9.99e-4)">
+    <rect id="base-center" height="15.999996" width="15.99999" x="8" y="8.0000019" />
+    <g id="base-topleft" transform="matrix(2.6666618,0,0,2.666665,-391.99927,98.6666)" style="stroke-width:1.99998">
+      <path id="rect4544" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998" />
+    </g>
+    <g id="base-top" transform="matrix(0.76190426,0,0,2.6666653,-18.666649,103.99994)" style="stroke-width:1.41421">
+      <rect id="rect3682" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421" />
+    </g>
+    <g id="base-topright" transform="matrix(-2.6666649,0,0,2.6666653,423.99973,98.666616)" style="stroke-width:1.99998">
+      <path id="rect4544-2" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998" />
+    </g>
+    <g id="base-bottom" transform="matrix(0.76190426,0,0,-2.6666639,-18.666649,-71.999892)" style="stroke-width:1.41421">
+      <rect id="rect3682-2" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421" />
+    </g>
+    <g id="base-bottomleft" transform="matrix(2.6666618,0,0,-2.6666636,-391.99927,-66.666561)" style="stroke-width:2">
+      <path id="rect4544-9" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:2" />
+    </g>
+    <g id="base-bottomright" transform="matrix(-2.6666649,0,0,-2.6666639,423.99973,-66.666566)" style="stroke-width:1.99999">
+      <path id="rect4544-2-0" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99999" />
+    </g>
+    <g id="base-left" transform="matrix(0,-0.76190451,2.6666618,0,103.99981,50.666649)" style="stroke-width:1.41421">
+      <rect id="rect3682-6" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421" />
+    </g>
+    <g id="base-right" transform="matrix(0,-0.76190461,-2.6666649,0,-71.999924,50.666659)" style="stroke-width:1.41421">
+      <rect id="rect3682-6-7" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421" />
+    </g>
+  </g>
+  <g id="g744" fill="currentColor" class="ColorScheme-ButtonHover" opacity="0.6" transform="translate(0,-12)">
+    <rect id="hover-center" height="15.999997" width="15.99999" x="7.9990005" y="56" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+    <g id="hover-topleft" transform="matrix(2.666659,0,0,2.6666655,-391.99985,146.66662)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-23" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="hover-top" transform="matrix(0.76190426,0,0,2.6666655,-18.667648,151.99995)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-9" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="hover-topright" transform="matrix(-2.6666656,0,0,2.6666655,423.99884,146.66662)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-2-8" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="hover-bottom" transform="matrix(0.76190426,0,0,-2.6666659,-18.667648,-23.999968)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-2-3" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="hover-bottomleft" transform="matrix(2.666659,0,0,-2.6666659,-391.99985,-18.666639)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-9-2" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="hover-bottomright" transform="matrix(-2.6666656,0,0,-2.6666659,423.99884,-18.666639)" style="stroke-width:1.99999;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-2-0-1" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99999;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="hover-left" transform="matrix(0,-0.76190462,2.666659,0,103.9987,98.66666)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-6-78" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="hover-right" transform="matrix(0,-0.76190462,-2.6666656,0,-72.000958,98.66666)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-6-7-0" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+  </g>
+  <g id="g763" fill="currentColor" class="ColorScheme-ButtonFocus" opacity="0.4">
+    <rect id="focus-center" height="15.999997" width="15.99999" x="7.9990005" y="80" style="opacity:0;fill-opacity:0;stroke-opacity:0" />
+    <g id="focus-topleft" transform="matrix(2.666664,0,0,2.6666655,-392.00061,170.66662)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-0" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="focus-top" transform="matrix(0.76190426,0,0,2.6666655,-18.667648,175.99995)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-20" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="focus-topright" transform="matrix(-2.6666625,0,0,2.6666655,423.99837,170.66662)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-2-5" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="focus-bottom" transform="matrix(0.76190456,0,0,-2.6666666,-18.667654,1.3e-5)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-2-7" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="focus-bottomleft" transform="matrix(2.6666651,0,0,-2.6666666,-392.00077,5.333345)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-9-9" d="m 35,-39 c -1.662,0 -3,1.338 -3,3 h 3 z" transform="translate(115,2)" style="stroke-width:1.99998;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="focus-bottomright" transform="matrix(-3.3333283,0,0,-3.3333331,523.99826,-17.333317)" style="stroke-width:1.6;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <path id="rect4544-2-0-4" d="m 150,-36.4 c -1.3296,0 -2.4,1.0704 -2.4,2.4 h 2.4 z" style="stroke-width:1.6;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="focus-left" transform="matrix(0,-0.76190462,2.666664,0,103.9989,122.66666)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-6-5" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+    <g id="focus-right" transform="matrix(0,-0.76190462,-2.6666625,0,-72.000845,122.66666)" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0">
+      <rect id="rect3682-6-7-4" height="3" width="21" x="35" y="-39" style="stroke-width:1.41421;opacity:0;fill-opacity:0;stroke-opacity:0" />
+    </g>
+  </g>
+  <rect id="base-hint-left-margin" height="1.9999999" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="9" x="-98" y="14" />
+  <rect id="base-hint-right-margin" height="2" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="9" x="-24" y="14" />
+  <rect id="base-hint-bottom-margin" height="6" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero;stroke-width:0.999997" x="-58" y="23.999975" width="2" />
+  <rect id="base-hint-top-margin" height="6" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero;stroke-width:0.999997" width="2" x="-58" y="0" />
+  <rect id="hover-hint-left-margin" height="1.9999999" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="0.1" x="-98.000999" y="69" />
+  <rect id="hover-hint-right-margin" height="2" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="0.1" x="-24.000999" y="69" />
+  <rect id="hover-hint-bottom-margin" height="0.1" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" x="-58.000999" y="79" width="2" />
+  <rect id="hover-hint-top-margin" height="0.1" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="2" x="-58.000999" y="55" />
+  <rect id="focus-hint-left-margin" height="1.9999999" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="0.1" x="-95" y="127" />
+  <rect id="focus-hint-right-margin" height="2" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="0.1" x="20.9" y="127" transform="scale(-1,1)" />
+  <rect id="focus-hint-bottom-margin" height="0.1" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" x="-55" y="137" width="2" />
+  <rect id="focus-hint-top-margin" height="0.1" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="2" x="-55" y="113" />
+  <rect id="hint-stretch-borders" height="2.077126" rx="2.077126" style="fill:#4e9a06;fill-opacity:1;fill-rule:nonzero" width="2.0329318" x="-64" y="-14" />
+</svg>

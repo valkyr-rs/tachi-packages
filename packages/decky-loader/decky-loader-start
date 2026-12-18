@@ -1,0 +1,35 @@
+#!/bin/sh
+# Starts Decky for the Mac's main user (the first normal account, user id 1000),
+# with the same folder layout as a Steam Deck (~/homebrew) so plugins find their files.
+set -eu
+entry=$(getent passwd 1000) || { echo "decky-loader: no user with id 1000 yet" >&2; exit 0; }
+user=${entry%%:*}
+home=$(printf '%s\n' "$entry" | cut -d: -f6)
+brew="$home/homebrew"
+# Everything in the user's home is made by the user, never by root: root
+# following a link the user planted could take over any file on the Mac.
+as_user() { runuser -u "$user" -- "$@"; }
+as_user mkdir -p "$brew/plugins" "$brew/services"
+as_user sh -c 'printf "v4.0.0\n" > "$1"' sh "$brew/services/.loader.version"
+# Decky talks to Steam's screens through Steam's local debugging port; Steam
+# turns that port on when it starts and finds .cef-enable-remote-debugging
+# in its folder. On a new account Steam's folder appears only when Steam is
+# first opened, after Decky has started, so look for it every two seconds
+# until the file is there, then stop looking. Steam restarts itself after its
+# first update, and from then on Decky connects.
+mark_steam() {
+  as_user sh -c '[ -d "$1" ] || exit 1
+    [ -e "$1/.cef-enable-remote-debugging" ] || : > "$1/.cef-enable-remote-debugging"' \
+    sh "$home/.steam/steam" 2>/dev/null
+}
+if ! mark_steam; then
+  decky=$$
+  (
+    while kill -0 "$decky" 2>/dev/null && ! mark_steam; do
+      sleep 2
+    done
+  ) &
+fi
+cd "$brew/services"
+export UNPRIVILEGED_USER="$user" UNPRIVILEGED_PATH="$brew" PRIVILEGED_PATH="$brew" LOG_LEVEL=INFO
+exec /usr/lib/decky-loader/PluginLoader

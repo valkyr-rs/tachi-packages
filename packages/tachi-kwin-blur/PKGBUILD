@@ -1,0 +1,44 @@
+# Tachi's own effects for KDE Plasma's window manager: Tachi Blur (soft blur
+# behind see-through Dolphin and Settings), Tachi Corners (even rounded
+# corners on windows and pop-ups) and Tachi Focus Blur (the wallpaper blurs
+# while an app has focus).
+pkgname=tachi-kwin-blur
+pkgver=1
+pkgrel=8
+pkgdesc="Tachi's window effects: see-through blur, rounded corners, wallpaper focus blur"
+arch=('aarch64')
+license=('GPL-2.0-or-later')
+url='https://example.invalid/tachi'
+# Built against kwin-aurora, the KWin on Tachi images. KWin loads an effect
+# only if it was built for the same KWin release; one built for another
+# KWin is skipped without a word, and the glass and corners just vanish.
+# So it is built with kwin-aurora installed and needs that exact release
+# (set in package()): pacman then refuses a KWin it would not load in.
+depends=('kwin-aurora')
+makedepends=('kwin-aurora' 'cmake' 'extra-cmake-modules' 'ninja' 'vulkan-headers')
+# Built from the files next to this PKGBUILD (makepkg can't list files in
+# subfolders as sources), copied fresh into the build area each time.
+
+prepare() {
+  rm -rf tree
+  mkdir -p tree
+  cp -r "$startdir/CMakeLists.txt" "$startdir/effect" tree/
+}
+
+build() {
+  # Built for Apple's M-series chips (Tachi runs on M1 and later) instead of
+  # a generic ARM chip.
+  local f
+  for f in CFLAGS CXXFLAGS; do
+    export "$f=$(sed -E 's/-m(arch|tune|cpu)=[^ ]*//g' <<< "${!f}") -mcpu=apple-m1"
+  done
+  cmake -S tree -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+package() {
+  local kwin
+  kwin=$(pacman -Q kwin-aurora | cut -d' ' -f2)
+  depends=("kwin-aurora=$kwin")
+  DESTDIR="$pkgdir" cmake --install build
+}

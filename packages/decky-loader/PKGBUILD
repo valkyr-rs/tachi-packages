@@ -1,0 +1,26 @@
+# Decky Loader: plugins for Steam's controller screen (Big Picture and Game Mode),
+# as on the Steam Deck. Tachi ships the project's own official ARM64 build.
+pkgname=decky-loader
+pkgver=4.0.0
+pkgrel=2
+pkgdesc='Plugin loader for Steam Big Picture and Game Mode (official ARM64 build)'
+arch=('aarch64')
+url='https://github.com/SteamDeckHomebrew/decky-loader'
+license=('GPL-2.0-only')
+depends=('tachi-steam')
+# PyInstaller single-file program: stripping it breaks it.
+options=('!strip' '!debug')
+source=("PluginLoader-arm64-$pkgver::$url/releases/download/v$pkgver/PluginLoader-arm64"
+        'decky-loader-start'
+        'decky-loader.service')
+sha256sums=('2c448e6610275d649f94e0e8c55b1b48b8f3cc49c591a7083e0a929d1ec2e5d6'
+            '5131e7d050d37a6b6585f907dc924c337f9f3cce2fb5bfb50d7edc9c6f5b053d'
+            '9cc94f92e6a8db65326f5993b261bb6bcbc68b8a7a7ca05c3be7ac69eabcb2ca')
+
+package() {
+  install -Dm755 "PluginLoader-arm64-$pkgver" "$pkgdir/usr/lib/decky-loader/PluginLoader"
+  install -Dm755 decky-loader-start "$pkgdir/usr/lib/decky-loader/decky-loader-start"
+  install -Dm644 decky-loader.service "$pkgdir/usr/lib/systemd/system/decky-loader.service"
+  install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
+  ln -s ../decky-loader.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/decky-loader.service"
+}

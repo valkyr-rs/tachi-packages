@@ -1,0 +1,17 @@
+# Top bar: thin, full width, see-through to the wallpaper.
+[PlasmaViews][Panel 2]
+floating=0
+panelOpacity=2
+
+[PlasmaViews][Panel 2][Defaults]
+thickness=32
+
+# Dock: centred, only as wide as its icons, floating off the bottom edge.
+[PlasmaViews][Panel 8]
+alignment=132
+floating=1
+panelLengthMode=1
+panelOpacity=1
+
+[PlasmaViews][Panel 8][Defaults]
+thickness=64

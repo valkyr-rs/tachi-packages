@@ -1,0 +1,4 @@
+# Tachi: no background file indexing (saves battery and disk writes).
+# File search by name in Dolphin still works; content search needs indexing.
+[Basic Settings]
+Indexing-Enabled=false
