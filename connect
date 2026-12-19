@@ -1,0 +1,62 @@
+#!/bin/sh
+# Tachi: connect an installed Tachi to Tachi's online package store, then
+# update it to the current Tachi. Run on the Mac, in Konsole:
+#
+#   curl -fsSL https://raw.githubusercontent.com/valkyr-rs/tachi-packages/main/connect | sudo sh
+#
+# 1. installs Tachi's signing key (tachi-keyring), so pacman trusts Tachi's
+#    packages; the download is checked against the key package's checksum;
+# 2. adds Tachi's store to /etc/pacman.conf ahead of Aurora's, so Tachi's
+#    versions win (a copy of the old file is kept as pacman.conf.before-tachi);
+# 3. updates everything and installs the full Tachi desktop.
+# Running it again is safe: steps already done are skipped.
+set -eu
+
+store=https://github.com/valkyr-rs/tachi-packages/releases/download/aarch64
+keyring=tachi-keyring-1-1-any.pkg.tar.zst
+keyring_sha256=62ec9de0d9fa83cc8304a0bf029cb792d68cbcb35e21a16fbb0878b3f8317501
+conf=${TACHI_PACMAN_CONF:-/etc/pacman.conf}
+
+say() { printf '\n== %s\n' "$*"; }
+die() { printf '\nTachi setup stopped: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "it needs your password: run it with  | sudo sh"
+[ "$(uname -m)" = aarch64 ] || die "this is for Tachi on an Apple Silicon Mac"
+command -v pacman >/dev/null || die "pacman is missing: this isn't Tachi or Arch"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT INT TERM
+
+say "1 of 3: Tachi's signing key"
+if pacman -Q tachi-keyring >/dev/null 2>&1; then
+  echo "Already installed."
+else
+  curl -fsSL -o "$tmp/$keyring" "$store/$keyring" || die "couldn't download Tachi's key (are you online?)"
+  echo "$keyring_sha256  $tmp/$keyring" | sha256sum -c --quiet - ||
+    die "Tachi's key didn't match its checksum, so it wasn't installed"
+  pacman -U --noconfirm "$tmp/$keyring"
+fi
+pacman-key --populate tachi
+
+say "2 of 3: Tachi's package store"
+if grep -q '^\[tachi\]' "$conf"; then
+  echo "Already added."
+else
+  cp "$conf" "$conf.before-tachi"
+  section='[tachi]\nSigLevel = Required DatabaseOptional\nServer = https:\/\/github.com\/valkyr-rs\/tachi-packages\/releases\/download\/$arch\n\n'
+  if grep -q '^\[aurora' "$conf"; then
+    sed -i "0,/^\[aurora/s//$section&/" "$conf"
+  else
+    sed -i "0,/^\[core\]/s//$section&/" "$conf"
+  fi
+  grep -q '^\[tachi\]' "$conf" || die "couldn't add Tachi's store to $conf"
+  echo "Added (your old settings are in $conf.before-tachi)."
+fi
+
+[ -z "${TACHI_CONNECT_NO_UPDATE:-}" ] || exit 0
+
+say "3 of 3: updating to the current Tachi"
+# pacman asks before it changes anything; its questions come to this window.
+pacman -Syu --needed tachi-desktop-kde </dev/tty
+
+say "Done. Restart the Mac to start the new Tachi."
