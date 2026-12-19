@@ -7,6 +7,19 @@ Installed Tachi systems get Tachi's own packages from this page's
 which is a signed pacman repository. Everything Aurora makes (Mesa, KWin,
 firmware, FEX, Steam and the rest) still comes from Aurora's own repository.
 
+## Connect an installed Tachi
+
+If your Tachi doesn't get updates from here yet, open Konsole on the Mac and
+run this once. It installs Tachi's signing key, adds this store ahead of
+Aurora's, then updates everything to the current Tachi (pacman asks before it
+changes anything). Your files and settings stay. Restart afterwards.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/valkyr-rs/tachi-packages/main/connect | sudo sh
+```
+
+After that, `sudo pacman -Syu` keeps Tachi up to date.
+
 ## Sources
 
 `packages/` holds the build recipes (PKGBUILDs) and Tachi's changes for the
