@@ -4,8 +4,9 @@ Tachi is an Arch Linux ARM distribution for Apple Silicon Macs, built on Aurora 
 
 Installed Tachi systems get Tachi's own packages from this page's
 [aarch64 release](https://github.com/valkyr-rs/tachi-packages/releases/tag/aarch64),
-which is a signed pacman repository. Everything Aurora makes (Mesa, KWin,
-firmware, FEX, Steam and the rest) still comes from Aurora's own repository.
+which is a signed pacman repository. Some of Aurora's packages are rebuilt
+here with Tachi's changes or newer code; the rest come from Aurora's own
+repository.
 
 ## Connect an installed Tachi
 
@@ -26,11 +27,16 @@ After that, `sudo pacman -Syu` keeps Tachi up to date.
 packages in the repository that are built from GPL-licensed code:
 
 - `linux-tachi`: the Tachi kernel (Aurora's kernel with the BORE scheduler and Tachi's patches)
+- `scx-tachi`: Tachi's scheduler for games
+- `kwin-aurora`: Aurora's KWin with Tachi's changes
 - `tachi-kwin-blur`: Tachi's window blur and rounded corners for KWin
+- `tachi-focus`: app priorities that follow your windows
 - `plasma-setup`: KDE's first-start setup with Tachi's look
-- `tachi-plasma-look`: Tachi's Plasma look and settings
+- `tachi-plasma-look`, `plasma-theme-mokka`, `slot-ars-dark-icons`: Tachi's Plasma look, settings and icons
 - `tachi-snap-pac`: snapshots before and after package changes
-- `decky-loader`, `bpftune`, `octopi`, `qt-sudo`, `slot-ars-dark-icons`, `zed-bin`, `fex-emu-rootfs-arch`
+- `aura-tachi`, `aurora-stub-tools`, `bpftune`, `brave-origin`, `decky-loader`,
+  `fex-emu-rootfs-arch`, `libva-v4l2-request-avd`, `octopi`, `purpose`,
+  `qt-sudo`, `uboot-aurora`, `zed-bin`
 
 Each recipe names where the original source is downloaded from. Each package
 keeps its own licence; see the `license` line in its PKGBUILD and the licence
