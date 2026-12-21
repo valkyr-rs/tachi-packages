@@ -9,12 +9,14 @@
 
 #include <effect/effect.h>
 #include <opengl/glvertexbuffer.h>
+#include <scene/item.h>
 
 #include <QElapsedTimer>
 #include <QHash>
 #include <QSize>
 
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace KWin
@@ -41,6 +43,10 @@ public:
     bool drawWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w,
                     int mask, const Region &deviceRegion, WindowPaintData &data) override;
     bool isActive() const override;
+    // KWin assumes any effect in use draws over everything, and then gives
+    // up the mouse pointer's own layer and full-screen apps' direct way to
+    // the screen. The wallpaper is marked instead (m_marks).
+    bool blocksDirectScanout() const override;
     int requestedEffectChainPosition() const override;
 
 private:
@@ -55,6 +61,7 @@ private:
 
     void track(EffectWindow *w);
     void updateTarget();
+    void updateMarks();
     bool remake(Copy &copy, const RenderTarget &renderTarget, const RenderViewport &viewport, const QRectF &box);
     void repaintDesktops();
 
@@ -62,6 +69,8 @@ private:
     std::unique_ptr<GLShader> m_passShader;
     std::unique_ptr<GLShader> m_drawShader;
     std::vector<GLVertex2D> m_vertices;
+    // Tells KWin this effect draws on the wallpaper, while it does.
+    std::unordered_map<EffectWindow *, ItemEffect> m_marks;
     QElapsedTimer m_clock;
     bool m_needWallpaper = false; // decided once per screen before visiting its windows
 

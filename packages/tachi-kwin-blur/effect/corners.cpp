@@ -107,6 +107,11 @@ bool TachiCornersEffect::isActive() const
     return !m_pending.isEmpty();
 }
 
+bool TachiCornersEffect::blocksDirectScanout() const
+{
+    return false;
+}
+
 void TachiCornersEffect::apply(EffectWindow *w)
 {
     WindowItem *item = w->windowItem();

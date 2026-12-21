@@ -25,6 +25,7 @@
 #include <opengl/glshadermanager.h>
 #include <opengl/gltexture.h>
 #include <opengl/glvertexbuffer.h>
+#include <scene/windowitem.h>
 
 #include <KConfigGroup>
 #include <KSharedConfig>
@@ -106,6 +107,7 @@ TachiBlurEffect::TachiBlurEffect()
     connect(effects, &EffectsHandler::windowDeleted, this, [this](EffectWindow *w) {
         m_windows.remove(w);
         m_copies.remove(w);
+        m_marks.erase(w);
         allChanged();
     });
     connect(effects, &EffectsHandler::stackingOrderChanged, this, &TachiBlurEffect::allChanged);
@@ -160,8 +162,19 @@ void TachiBlurEffect::watch(EffectWindow *w)
         if (w->opacity() >= 1.0) {
             m_copies.remove(w);
         }
+        mark(w);
         invalidateCopies();
     });
+}
+
+void TachiBlurEffect::mark(EffectWindow *w)
+{
+    WindowItem *item = w->windowItem();
+    if (item && m_windows.contains(w) && w->opacity() < 1.0) {
+        m_marks.try_emplace(w, item);
+    } else {
+        m_marks.erase(w);
+    }
 }
 
 void TachiBlurEffect::allChanged()
@@ -227,6 +240,7 @@ void TachiBlurEffect::reconfigure(ReconfigureFlags)
     // s_shrink logical pixels at scale 1, the widest case.
     m_reach = int(std::ceil((2.0 * m_strength + 2.0) * s_shrink));
     m_windows.clear();
+    m_marks.clear();
     m_copies.clear();
     const auto windows = effects->stackingOrder();
     for (EffectWindow *w : windows) {
@@ -244,6 +258,7 @@ void TachiBlurEffect::track(EffectWindow *w)
     for (const QString &name : std::as_const(m_apps)) {
         if (app.contains(name, Qt::CaseInsensitive)) {
             m_windows.insert(w);
+            mark(w);
             w->addRepaintFull();
             return;
         }
@@ -284,6 +299,11 @@ void TachiBlurEffect::prePaintWindow(RenderView *view, EffectWindow *w, WindowPr
 bool TachiBlurEffect::isActive() const
 {
     return !m_windows.isEmpty() && !effects->isScreenLocked();
+}
+
+bool TachiBlurEffect::blocksDirectScanout() const
+{
+    return false;
 }
 
 int TachiBlurEffect::requestedEffectChainPosition() const

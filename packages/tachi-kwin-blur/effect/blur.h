@@ -8,12 +8,14 @@
 
 #include <effect/effect.h>
 #include <opengl/glvertexbuffer.h>
+#include <scene/item.h>
 
 #include <QHash>
 #include <QSet>
 #include <QStringList>
 
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace KWin
@@ -39,6 +41,10 @@ public:
     bool drawWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w,
                     int mask, const Region &deviceRegion, WindowPaintData &data) override;
     bool isActive() const override;
+    // KWin assumes any effect in use draws over everything, and then gives
+    // up the mouse pointer's own layer and full-screen apps' direct way to
+    // the screen. The blurred windows are marked instead (m_marks).
+    bool blocksDirectScanout() const override;
     int requestedEffectChainPosition() const override;
 
 private:
@@ -54,6 +60,7 @@ private:
     void track(EffectWindow *w);
     bool eventFilter(QObject *watched, QEvent *event) override;
     void watch(EffectWindow *w);
+    void mark(EffectWindow *w);
     void behindChanged(EffectWindow *source);
     void invalidateCopies();
     void allChanged();
@@ -66,6 +73,9 @@ private:
     std::unique_ptr<GLShader> m_shader;
     QHash<EffectWindow *, std::shared_ptr<Copy>> m_copies;
     std::vector<GLVertex2D> m_vertices;
+    // Tells KWin which windows this effect draws behind, so it keeps what is
+    // under them in the picture the blur is copied from.
+    std::unordered_map<EffectWindow *, ItemEffect> m_marks;
 
     // Tunables, from kwinrc [Effect-tachiblur].
     double m_strength = 1.5; // spread of the blur

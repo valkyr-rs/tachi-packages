@@ -22,6 +22,7 @@
 #include <opengl/glshader.h>
 #include <opengl/glshadermanager.h>
 #include <opengl/gltexture.h>
+#include <scene/windowitem.h>
 
 #include <KConfigGroup>
 #include <KSharedConfig>
@@ -106,6 +107,7 @@ TachiFocusBlurEffect::TachiFocusBlurEffect()
     connect(effects, &EffectsHandler::windowAdded, this, &TachiFocusBlurEffect::track);
     connect(effects, &EffectsHandler::windowDeleted, this, [this](EffectWindow *w) {
         m_copies.remove(w);
+        m_marks.erase(w);
     });
     connect(effects, &EffectsHandler::windowActivated, this, &TachiFocusBlurEffect::updateTarget);
     const auto windows = effects->stackingOrder();
@@ -115,6 +117,7 @@ TachiFocusBlurEffect::TachiFocusBlurEffect()
     m_clock.start();
     updateTarget();
     m_level = m_target;
+    updateMarks();
     effects->setProperty(wallpaperLevelProperty, m_level);
 }
 
@@ -147,6 +150,7 @@ void TachiFocusBlurEffect::track(EffectWindow *w)
         return;
     }
     m_copies.insert(w, std::make_shared<Copy>());
+    updateMarks();
     // The wallpaper changed (or the desktop redrew): make the copy again,
     // but only when it is next shown blurred.
     connect(w, &EffectWindow::windowDamaged, this, [this, w]() {
@@ -169,7 +173,21 @@ void TachiFocusBlurEffect::updateTarget()
     if (target != m_target) {
         m_target = target;
         m_clock.restart();
+        updateMarks();
         repaintDesktops();
+    }
+}
+
+void TachiFocusBlurEffect::updateMarks()
+{
+    if (m_level <= 0.0 && m_target <= 0.0) {
+        m_marks.clear();
+        return;
+    }
+    for (auto it = m_copies.cbegin(); it != m_copies.cend(); ++it) {
+        if (WindowItem *item = it.key()->windowItem()) {
+            m_marks.try_emplace(it.key(), item);
+        }
     }
 }
 
@@ -183,6 +201,11 @@ void TachiFocusBlurEffect::repaintDesktops()
 bool TachiFocusBlurEffect::isActive() const
 {
     return (m_level > 0.0 || m_target > 0.0) && !m_copies.isEmpty() && !effects->isScreenLocked();
+}
+
+bool TachiFocusBlurEffect::blocksDirectScanout() const
+{
+    return false;
 }
 
 int TachiFocusBlurEffect::requestedEffectChainPosition() const
@@ -199,6 +222,7 @@ void TachiFocusBlurEffect::prePaintScreen(ScreenPrePaintData &data)
         const double next = m_target > m_level ? std::min(m_target, m_level + step) : std::max(m_target, m_level - step);
         if (next != m_level) {
             m_level = next;
+            updateMarks();
             effects->setProperty(wallpaperLevelProperty, m_level);
         }
     }

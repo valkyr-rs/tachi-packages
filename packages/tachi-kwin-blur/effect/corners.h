@@ -28,6 +28,10 @@ public:
     void reconfigure(ReconfigureFlags flags) override;
     void prePaintWindow(RenderView *view, EffectWindow *w, WindowPrePaintData &data) override;
     bool isActive() const override;
+    // KWin assumes any effect in use draws over everything, and then gives
+    // up the mouse pointer's own layer and full-screen apps' direct way to
+    // the screen. Rounding is KWin's own, so nothing here needs that.
+    bool blocksDirectScanout() const override;
 
 private:
     void apply(EffectWindow *w);
