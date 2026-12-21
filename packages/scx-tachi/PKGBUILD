@@ -8,7 +8,7 @@
 # Optional DRM, AGX and thermal inputs guide frame and batch scheduling.
 # scx_loader runs it when it is chosen in Control Centre.
 pkgname=scx-tachi
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc="Tachi's scheduler: BPFLand that follows the app you're using"
 arch=('aarch64')

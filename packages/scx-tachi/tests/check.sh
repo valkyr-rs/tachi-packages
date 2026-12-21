@@ -22,6 +22,11 @@ cluster() {
     echo "$3" > "$d/cpu_capacity"
   done
 }
+# How long a task can wait, against the kernel's watchdog.
+${CC:-cc} -std=gnu17 -O2 -Wall -Wextra -Werror -Isched tests/bounds-test.c -o "$t/bounds-test" && "$t/bounds-test" ||
+  bad "waits"
+grep -q 'timeout_ms.*= 10000,' sched/scx_tachi.bpf.c || bad "bounds-test.c is about another watchdog limit"
+
 mkdir -p "$t/sys"
 echo 0-13 > "$t/sys/possible"; echo 0-13 > "$t/sys/online"
 cluster 0 3 486; cluster 4 8 1024; cluster 9 13 1024
@@ -70,7 +75,7 @@ btf=$(bpftool btf dump file "$obj") || bad "no BTF in $obj"
 for f in pick_focus pick_idle_focus focus_tick_target bpfland_select_cpu bpfland_enqueue bpfland_tick; do
   grep -q "FUNC '$f'" <<<"$btf" || bad "the scheduling code lacks $f"
 done
-for v in tiers_reversed cpu_capacity nr_llcs on_battery gaming; do
+for v in tiers_reversed cpu_capacity nr_llcs on_battery gaming ended; do
   grep -q "VAR '$v'" <<<"$btf" || bad "the scheduling code lacks $v"
 done
 for n in kwin_wayland Xwayland gamescope pipewire pipewire-pulse wireplumber; do

@@ -77,6 +77,7 @@
 #include <lib/edq.h>
 #include <lib/sdt_alloc.h>
 #include "intf.h"
+#include "bounds.h"
 
 #ifndef __BPF_FEATURE_ADDR_SPACE_CAST
 #error "scx_bpfland requires a compiler with bpf_addr_space_cast support"
@@ -85,6 +86,12 @@
 char _license[] SEC("license") = "GPL";
 
 UEI_DEFINE(uei);
+
+/* Tachi: wakes the loader when the scheduler ends, so it need not keep looking. */
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 65536);
+} ended SEC(".maps");
 
 /*
  * The verifier only associates a program with the arena if the program
@@ -1953,7 +1960,12 @@ static __noinline bool move_own(s32 cpu, u64 clock)
 
 	if (!cctx)
 		return false;
-	while (can_loop) {
+	/*
+	 * A task sent to another CPU takes one of the kernel's dispatch slots
+	 * too, and one too many ends the scheduler. Stop before the pop, or
+	 * the task would be lost.
+	 */
+	while (can_loop && scx_bpf_dispatch_nr_slots()) {
 		if (no_eligibility)
 			tctx = (task_ctx_t *)scx_edq_pop(&cctx->edq, true);
 		else
@@ -2047,6 +2059,8 @@ static __noinline bool steal_from(s32 src, s32 dst)
 		}
 		if (dispatch_popped(tctx, dst))
 			return true;
+		if (!scx_bpf_dispatch_nr_slots())
+			return false;
 	}
 	if (!busy)
 		queued_check(src);
@@ -2724,9 +2738,10 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 
 	/*
 	 * A task that is to swap onto a better CPU is queued there, see
-	 * rotate_due(), and none of the placements below apply to it.
+	 * rotate_due(), and none of the placements below apply to it. Look
+	 * only with rotation on: the field is on a line nothing else here uses.
 	 */
-	if (tctx && tctx->rotate_to) {
+	if (rotate_ns && tctx && tctx->rotate_to) {
 		s32 dst = tctx->rotate_to - 1;
 		cpu_ctx_t *dctx = cpu_ctx(dst);
 
@@ -2825,14 +2840,18 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 			COUNT(borrowed);
 		vtime = placed;
 	}
-	tctx->vtime = vtime;
 
 	/*
 	 * The deadline is where the task's virtual time is after what it asks
-	 * for, see task_request().
+	 * for, see task_request(). Tachi: but no further than the CPU gets in
+	 * two seconds, and the task is eligible by then.
 	 */
 	request = effective_request(tctx, now);
-	deadline = vtime + scale_inverse(p, request);
+	deadline = bound_deadline(clock, vtime + scale_inverse(p, request),
+				  here->load, here->cap);
+	if (time_before(deadline, vtime))
+		vtime = deadline;
+	tctx->vtime = vtime;
 	/* Set before the node is visible: worse CPUs leave it, see steal_from(). */
 	tctx->rotating = rotating;
 	if (rotating)
@@ -2916,6 +2935,9 @@ void BPF_STRUCT_OPS(bpfland_dispatch, s32 cpu, struct task_struct *prev)
 	 */
 	if (move_own(cpu, here ? here->clock : 0))
 		return;
+	/* No slot left: the kernel hands over what there is and calls again. */
+	if (!scx_bpf_dispatch_nr_slots())
+		return;
 	/*
 	 * The queue is empty. The task that ran here, if still runnable, is
 	 * queued back as soon as this returns: clearing the queued bit now
@@ -2930,12 +2952,14 @@ void BPF_STRUCT_OPS(bpfland_dispatch, s32 cpu, struct task_struct *prev)
 		COUNT(steals);
 		return;
 	}
+	if (!scx_bpf_dispatch_nr_slots())
+		return;
 	/* With no alternative, keep runnable work even if it is ahead of the clock. */
 	if (prev && !handover && (prev->scx.flags & SCX_TASK_QUEUED) &&
 	    (primary_all || allowed(prev, cpu))) {
 		task_ctx_t *tctx = try_lookup_task_ctx(prev);
 
-		if (tctx && !tctx->target && !tctx->rotate_to &&
+		if (tctx && !tctx->target && !(rotate_ns && tctx->rotate_to) &&
 		    (no_focus || tctx->focus != FOCUS_HIDDEN || !fastest_core(cpu) ||
 		     !hidden_scope(prev, tctx)))
 			scx_bpf_task_set_slice(prev, run_slice(tctx, scx_bpf_now()));
@@ -3584,7 +3608,10 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(bpfland_init)
 
 void BPF_STRUCT_OPS(bpfland_exit, struct scx_exit_info *ei)
 {
+	u32 kind = ei->kind;
+
 	UEI_RECORD(uei, ei);
+	bpf_ringbuf_output(&ended, &kind, sizeof(kind), BPF_RB_FORCE_WAKEUP);
 }
 
 SCX_OPS_DEFINE(tachi_ops,
@@ -3607,5 +3634,5 @@ SCX_OPS_DEFINE(tachi_ops,
 	       .exit_task		= (void *)bpfland_exit_task,
 	       .init			= (void *)bpfland_init,
 	       .exit			= (void *)bpfland_exit,
-	       .timeout_ms		= 5000,
+	       .timeout_ms		= 10000,
 	       .name			= "tachi");

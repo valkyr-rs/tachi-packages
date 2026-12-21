@@ -36,3 +36,7 @@ The profile service atomically publishes `/run/tachi-game/policy` alongside the 
 On a ranked machine the kernel reports `tachi_adaptive` or `tachi_saver` when Tachi owns automatic placement. Steam checks this at launch. Its watcher can hold one GameMode registration while the tracked processes live, so per-process GameMode rules do not constrain those game threads. Personal GameMode settings or an explicit `AURORA_STEAM_GAMEMODE=1` select the per-PID path. Setting it to 0 disables the watcher. Explicit `AURORA_CORE_PIN=1` or `0` still controls the Aurora launch helper. Existing Vulkan and FEX setup is independent.
 
 Changing schedulers mid-game does not rewrite affinity masks that another program has already applied. Relaunch a game to apply a different launch policy.
+
+## Longest wait
+
+A queued task is meant to run within about two seconds, however low its priority and however busy its CPU (`sched/bounds.h`). The kernel ends a scheduler that leaves a task waiting past its limit, 10 seconds here.

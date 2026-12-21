@@ -852,7 +852,7 @@ struct monitors {
 	bool observing;
 	struct udev *udev;
 	struct udev_monitor *power;
-	struct pollfd fd[2];
+	struct pollfd fd[3]; /* power, games, the scheduler has ended */
 };
 
 /* Scope attachment to a live game. Unsupported probes degrade to DRM
@@ -929,6 +929,7 @@ static void monitor_start(struct monitors *m, struct scx_tachi *skel)
 {
 	m->fd[0] = (struct pollfd){ .fd = -1, .events = POLLIN };
 	m->fd[1] = m->fd[0];
+	m->fd[2] = (struct pollfd){ .fd = bpf_map__fd(skel->maps.ended), .events = POLLIN };
 	if (opt.no_focus)
 		return;
 	/* A made-up power supply (--power-supply) sends no events: it is polled. */
@@ -952,28 +953,37 @@ static void monitor_start(struct monitors *m, struct scx_tachi *skel)
 	}
 }
 
-static bool run_scheduler(struct monitors *m, struct scx_tachi *skel)
+/* How often the streams are read: often at first, then every 10 seconds. */
+#define STREAMS_MAX 10.0
+
+static bool watch_scheduler(struct monitors *m, struct scx_tachi *skel, const sigset_t *open)
 {
 	double now = now_s(), streams_due = now + 1, stats_due = now + opt.stats;
-	double power_due = now + 1;
+	double power_due = now + 1, every = 1;
 
 	while (!stopping && !UEI_EXITED(skel, uei)) {
 		double due = opt.stats > 0 ? MIN(streams_due, stats_due) : streams_due;
+		if (!opt.no_focus)
+			due = MIN(due, power_due);
 		if (m->hints.active) {
 			sample_hints(&m->hints, skel, now);
 			due = MIN(due, m->hints.next);
 		}
-		double remaining = due - now_s();
-		int ret = poll(m->fd, 2, (int)ceil(MAX(0.0, remaining) * 1000));
+		double remaining = MAX(0.0, due - now_s());
+		struct timespec wait = { .tv_sec = (time_t)remaining };
+		wait.tv_nsec = (long)((remaining - (double)wait.tv_sec) * 1e9);
+		int ret = ppoll(m->fd, 3, &wait, open);
 		bool power = false, games = false;
 
 		if (ret < 0) {
 			if (errno == EINTR)
 				continue;
-			perror("scx_tachi: poll");
+			perror("scx_tachi: ppoll");
 			return true;
 		}
 		now = now_s();
+		if (m->fd[2].revents)
+			m->fd[2].fd = -1; /* once is enough, see UEI_EXITED() above */
 		if (m->fd[0].revents) {
 			struct udev_device *dev;
 			while ((dev = udev_monitor_receive_device(m->power)))
@@ -1008,10 +1018,12 @@ static bool run_scheduler(struct monitors *m, struct scx_tachi *skel)
 		if (now >= streams_due) {
 			if (read_streams(skel, false))
 				return true;
-			streams_due = now + 1;
+			every = MIN(every * 2, STREAMS_MAX);
+			streams_due = now + every;
 			if (!opt.no_focus && m->fd[1].fd < 0) {
 				m->fd[1].fd = watch_games();
 				games = true;
+				streams_due = now + 1;
 			}
 		}
 		if (!opt.no_focus && (power || games || now >= power_due)) {
@@ -1029,6 +1041,21 @@ static bool run_scheduler(struct monitors *m, struct scx_tachi *skel)
 		}
 	}
 	return false;
+}
+
+/* A signal to stop is only let in while waiting: one that came just before
+ * would otherwise be noticed at the next wakeup, seconds later. */
+static bool run_scheduler(struct monitors *m, struct scx_tachi *skel)
+{
+	sigset_t stop, open;
+
+	sigemptyset(&stop);
+	sigaddset(&stop, SIGINT);
+	sigaddset(&stop, SIGTERM);
+	sigprocmask(SIG_BLOCK, &stop, &open);
+	bool fatal = watch_scheduler(m, skel, &open);
+	sigprocmask(SIG_SETMASK, &open, NULL);
+	return fatal;
 }
 
 static int libbpf_print(enum libbpf_print_level level, const char *fmt, va_list args)
