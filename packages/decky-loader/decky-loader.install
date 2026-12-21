@@ -1,0 +1,10 @@
+# Decky had Steam open its local debugging port (.cef-enable-remote-debugging
+# in each user's Steam folder). Without Decky nothing needs that port, and any
+# program on the Mac could use it to drive Steam, so take the file away.
+post_remove() {
+  getent passwd | while IFS=: read -r user _ uid _ _ home _; do
+    [ "$uid" -ge 1000 ] 2>/dev/null && [ "$uid" -lt 60000 ] || continue
+    [ -e "$home/.steam/steam/.cef-enable-remote-debugging" ] || continue
+    runuser -u "$user" -- rm -f "$home/.steam/steam/.cef-enable-remote-debugging" || :
+  done
+}

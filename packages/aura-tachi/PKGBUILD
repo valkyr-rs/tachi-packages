@@ -1,0 +1,153 @@
+# Aurora bootloader; ordinary updates refresh ESP Stage 2, never enroll Stage 1.
+#
+# Tachi: Aurora's packages/aura recipe (alarm-aurora bbc3fec) with one change:
+# ESP Stage 2 links Tachi's boot logo (tachi_{48,128,256}.bin) instead of
+# Aurora's. Stage 2 draws its logo over Stage 1's, same size and place, and it
+# stays on screen until Linux takes over. Stage 1 is Aurora's signed release,
+# vendored and hash-checked as before, so the Aurora logo still shows for the
+# moment Stage 1 runs. Same pinned commits and build flags otherwise.
+#
+# Same pkgname as Aurora's. pacman takes a package from the first repository
+# that lists it, and [tachi] comes first, so Tachi systems get this copy and
+# never see a newer aura in [aurora]. Aurora's boot loader fixes therefore
+# reach Tachi users only when this recipe is rebuilt from Aurora's new one:
+# scripts/stage-publish checks [aurora] and refuses to publish while it holds
+# a newer aura than this. pkgrel is Aurora's plus .1.
+#
+# Logo assets: from aura at the pinned commit,
+#   python3 data/makelogo.py tachi-branding/tachi-logo-512.png --name tachi --output-dir .
+# (tachi-logo-512.png sha256 2899e20f11efdce8ab9fda7a3b85edc897cea55f2136a69f0c4f0127c610183f)
+pkgname=aura
+pkgver=1.0.0b23
+pkgrel=2.1
+pkgdesc='Aurora Silicon bootloader for Apple Silicon'
+arch=('aarch64')
+groups=('aurora-platform-apple-silicon')
+url='https://github.com/aurora-silicon/aura'
+license=('MIT' 'GPL-2.0-only')
+_commit=11f47bfdc777da4dbbc44524ffe83883099c4c5e
+_stage1_commit=11f47bfdc777da4dbbc44524ffe83883099c4c5e
+# 1 once the pinned source has no monitor (aura#77); prepare() checks it. Such an
+# aura moves the kernel into the CTXR window, so it requires a kernel built with
+# CONFIG_ARM64_CTXR_EXECMEM, which linux-aurora provides as aurora-ctxr-execmem.
+_monitor_free=1
+_ctxr_kernel=()
+if (( _monitor_free )); then _ctxr_kernel=('aurora-ctxr-execmem'); fi
+_compat=1.6.1.aurora23
+provides=("m1n1=$_compat" "m1n1-aurora=$_compat" "m1n1-neo=$_compat")
+conflicts=('m1n1' 'm1n1-aurora' 'm1n1-neo')
+replaces=('m1n1-neo')
+makedepends=('git' 'clang' 'lld' 'llvm' 'rustup' 'make' 'python')
+options=('!strip' '!debug')
+_stage1_release_tag=v1.0.0b23
+_stage1_release_zip="aura-1.0.0b23-stage1.zip"
+_stage1_release_sha256='90902aa61de9605018638f7d6c4b18e8e8f1afc72775f70621278c319962a2e4'
+_stage1_raw_sha256='c127a22605d6e6d1173fbab5f17e7006d8ec7c826216a6377c8ec5753204b5fe'
+_stage1_macho_sha256='ee6b7a511ab14384f2b03c2991da1f6f3c57c4d46b5c857f2237e2e49d679cf3'
+_stage1_boot_macho_sha256='ba4e99ca191dae351fb81d3ac30743b3e04edc9e4bc032575d2ed1de9a03b7d2'
+noextract=("$_stage1_release_zip")
+source=("aura::git+$url.git#commit=$_commit"
+        "aura-stage1::git+$url.git#commit=$_stage1_commit"
+        "$_stage1_release_zip::$url/releases/download/$_stage1_release_tag/$_stage1_release_zip"
+        build-qualification.json
+        validate-qualification.py
+        tachi_48.bin
+        tachi_128.bin
+        tachi_256.bin)
+sha256sums=('SKIP' 'SKIP' '90902aa61de9605018638f7d6c4b18e8e8f1afc72775f70621278c319962a2e4' '5f5845c70e2f620c373e061a4feca5e07504e82e8873ddcac22ff4357d4ab055' 'd89f89a68105e4663bdf14bf9d4d70f3fad79538a4c566e8fae73c0b40a9be26'
+            '734133084b321305c414f58d6b9f3a55ee177bf0f8d82e6f9ce748119050d1e8'
+            '9d0d973d9eabda8036b974f356231bf9e3a4cb9bd6dbe404ebe469acbbe61830'
+            '6d46e5649862444875b80ee5a267401a08613a1b92663820b87d3bde695dcb22')
+prepare() {
+  rustup toolchain install stable --profile minimal --target aarch64-unknown-none-softfloat
+  [[ $(git -C aura rev-parse HEAD) == "$_commit" ]]
+  [[ $(git -C aura-stage1 rev-parse HEAD) == "$_stage1_commit" ]]
+  local found=0
+  if [[ -f aura/src/ctxr_exec.c || ! -f aura/src/monitor.c ]]; then found=1; fi
+  if (( found != _monitor_free )); then
+    echo "aura: set _monitor_free=$found, which the pinned source is" >&2
+    return 1
+  fi
+}
+build() {
+  cd aura
+  export RUSTUP_TOOLCHAIN=stable
+  # VERSION stays at the base beta on maintenance branches. Use the newest
+  # reachable point release so a b21.3 build also orders above literal b21.2.
+  local release count tag
+  release="$(cat VERSION)"
+  while IFS= read -r tag; do
+    [[ ${tag#"v$release."} =~ ^[1-9][0-9]*$ ]] || continue
+    release=${tag#v}
+    break
+  done < <(git tag --merged HEAD --sort=-version:refname --list "v$release.[0-9]*")
+  if [[ "$(git rev-parse --verify "refs/tags/v$release^{commit}" 2>/dev/null)" == "$_commit" ]]; then
+    export AURA_VERSION_TAG="$release"
+  elif git merge-base --is-ancestor "v$release" HEAD 2>/dev/null &&
+       count="$(git rev-list --count "v$release..HEAD" 2>/dev/null)" &&
+       (( count > 0 )); then
+    export AURA_VERSION_TAG="${release}-${count}-g${_commit:0:8}"
+  else
+    export AURA_VERSION_TAG="${release}-g${_commit:0:8}"
+  fi
+  # Vendor the canonical published Stage 1 binaries verbatim so packaged digests
+  # match the signed release manifest and SEP attestation (coih). Keep building
+  # the secure-flavour Stage 1, Stage 2 and tools from the pinned source.
+  rm -rf "$srcdir/stage1-release"
+  python3 -m zipfile -e "$srcdir/$_stage1_release_zip" "$srcdir/stage1-release"
+  install -Dm644 "$srcdir/stage1-release/aura.bin" "$srcdir/stage1/aura-raw.bin"
+  install -Dm644 "$srcdir/stage1-release/aura.macho" "$srcdir/stage1/aura.macho"
+  install -Dm644 "$srcdir/stage1-release/aura-boot.macho" "$srcdir/stage1/aura-boot.macho"
+  (
+    cd "$srcdir/aura-stage1"
+    unset AURA_VERSION_TAG
+    make clean
+    # The secure-flavour Stage 1 that aurora-secboot stage1 build fills with the
+    # owner's key. Its built-in key, used only while the key block is unfilled, is a
+    # fresh one whose private half is never written down, so an unfilled image
+    # verifies nothing.
+    python3 -c 'import os, sys; sys.path.insert(0, "tools"); import secboot_sign; sys.stdout.buffer.write(secboot_sign.pubkey(os.urandom(32)))' > "$srcdir/stage1/nobody.pub"
+    make -j"${OMARCHY_BUILD_JOBS:-10}" RELEASE=1 CHAINLOADING=1 USE_CLANG=1 BUILTIN_LOGO=aurora SECBOOT=audit SECBOOT_FLAVOUR=secure SECBOOT_PUBKEY="$srcdir/stage1/nobody.pub"
+    install -Dm644 build/aura.bin "$srcdir/stage1/aura-secure-raw.bin"
+    install -Dm644 build/aura-boot.macho "$srcdir/stage1/aura-secure-boot.macho"
+  )
+  make clean
+  # Tachi: Stage 2 links Tachi's logo; the build's verify-logo checks all three sizes.
+  make -j"${OMARCHY_BUILD_JOBS:-10}" RELEASE=1 CHAINLOADING=1 ESP_STAGE2=1 USE_CLANG=1 LOGO_DIR="$srcdir" BUILTIN_LOGO=tachi
+}
+package() {
+  # Required on the installed system, not to build the bootloader. A Mach-O Mac
+  # needs the update-aura that leaves boot.bin alone, or this aura could overwrite it.
+  # A new aura reaches Stage 2 through the updater's aura-try trial.
+  depends=('update-aura>=20261023-21' 'aurora-stage2-ctxr-slot' 'aurora-stage2-trial' 'uboot-aurora>=2026.07.aurora15' "${_ctxr_kernel[@]}")
+  # Building a PR candidate does not assert release/hardware qualification.
+  install -Dm644 aura/build/aura.bin "$pkgdir/usr/lib/aurora-boot/aura.bin"
+  # LEGACY-ASAHI(2027-02-28): keep legacy payload paths while updaters migrate.
+  install -d "$pkgdir/usr/lib/asahi-boot" "$pkgdir/usr/lib/m1n1-neo"
+  ln -s ../aurora-boot/aura.bin "$pkgdir/usr/lib/asahi-boot/m1n1.bin"
+  ln -s ../aurora-boot/aura.bin "$pkgdir/usr/lib/m1n1-neo/m1n1.bin"
+  # An aura without the monitor: update-aura then stops writing boot.bin on Mach-O Macs.
+  if (( _monitor_free )); then
+    install -Dm644 /dev/null "$pkgdir/usr/share/aura/monitor-free"
+  fi
+  install -Dm644 stage1/aura-raw.bin "$pkgdir/usr/share/aura/stage1/aura-raw.bin"
+  install -Dm644 stage1/aura-boot.macho "$pkgdir/usr/share/aura/stage1/aura-boot.macho"
+  install -Dm644 stage1/aura.macho "$pkgdir/usr/share/aura/stage1/aura.macho"
+  # Fail the package build if any packaged Stage 1 binary differs from the published release.
+  sha256sum -c - <<EOF
+$_stage1_raw_sha256  $pkgdir/usr/share/aura/stage1/aura-raw.bin
+$_stage1_macho_sha256  $pkgdir/usr/share/aura/stage1/aura.macho
+$_stage1_boot_macho_sha256  $pkgdir/usr/share/aura/stage1/aura-boot.macho
+EOF
+  install -Dm644 stage1/aura-secure-raw.bin "$pkgdir/usr/share/aura/stage1/aura-secure-raw.bin"
+  install -Dm644 stage1/aura-secure-boot.macho "$pkgdir/usr/share/aura/stage1/aura-secure-boot.macho"
+  # aura's own Stage 1 and signing tools, for aurora-secboot stage1 build and stage2 sign.
+  local tool
+  for tool in fill_stage1_config.py secboot_sign.py macho_boot_object.py; do
+    install -Dm644 "aura-stage1/tools/$tool" "$pkgdir/usr/share/aura/tools/$tool"
+  done
+  install -Dm644 aura-stage1/tools/recovery/enroll-stage1.sh "$pkgdir/usr/share/aura/tools/enroll-stage1.sh"
+  install -Dm644 aura/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -m644 aura/3rdparty_licenses/* "$pkgdir/usr/share/licenses/$pkgname/"
+  install -Dm644 "$srcdir/build-qualification.json" "$pkgdir/usr/share/doc/aura/build-qualification.json"
+}

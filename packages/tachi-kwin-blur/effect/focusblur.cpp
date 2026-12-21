@@ -12,6 +12,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "focusblur.h"
+#include "focusstate.h"
 
 #include <core/rendertarget.h>
 #include <core/renderviewport.h>
@@ -26,6 +27,7 @@
 #include <KSharedConfig>
 
 #include <QMatrix4x4>
+#include <QVariant>
 #include <QVector2D>
 
 #include <algorithm>
@@ -113,9 +115,15 @@ TachiFocusBlurEffect::TachiFocusBlurEffect()
     m_clock.start();
     updateTarget();
     m_level = m_target;
+    effects->setProperty(wallpaperLevelProperty, m_level);
 }
 
-TachiFocusBlurEffect::~TachiFocusBlurEffect() = default;
+TachiFocusBlurEffect::~TachiFocusBlurEffect()
+{
+    if (effects) {
+        effects->setProperty(wallpaperLevelProperty, QVariant());
+    }
+}
 
 bool TachiFocusBlurEffect::supported()
 {
@@ -155,16 +163,9 @@ void TachiFocusBlurEffect::track(EffectWindow *w)
     });
 }
 
-bool TachiFocusBlurEffect::wantsBlur() const
-{
-    const EffectWindow *w = effects->activeWindow();
-    return w && !w->isDesktop() && !w->isDock() && !w->isMinimized() && !w->isDeleted()
-        && (w->isNormalWindow() || w->isDialog());
-}
-
 void TachiFocusBlurEffect::updateTarget()
 {
-    const double target = wantsBlur() ? 1.0 : 0.0;
+    const double target = wantsWallpaperBlur() ? 1.0 : 0.0;
     if (target != m_target) {
         m_target = target;
         m_clock.restart();
@@ -195,13 +196,19 @@ void TachiFocusBlurEffect::prePaintScreen(ScreenPrePaintData &data)
     // Move the fade along.
     if (m_level != m_target) {
         const double step = m_durationMs > 0 ? double(m_clock.restart()) / m_durationMs : 1.0;
-        m_level = m_target > m_level ? std::min(m_target, m_level + step) : std::max(m_target, m_level - step);
+        const double next = m_target > m_level ? std::min(m_target, m_level + step) : std::max(m_target, m_level - step);
+        if (next != m_level) {
+            m_level = next;
+            effects->setProperty(wallpaperLevelProperty, m_level);
+        }
     }
     // A copy is made from the whole wallpaper, so repaint it all when one
     // is due.
+    m_needWallpaper = false;
     if (m_target > 0.0) {
         for (auto it = m_copies.cbegin(); it != m_copies.cend(); ++it) {
             if ((*it)->stale) {
+                m_needWallpaper = true;
                 data.paint += Region(Rect(it.key()->frameGeometry().toAlignedRect()));
             }
         }
@@ -213,13 +220,8 @@ void TachiFocusBlurEffect::prePaintWindow(RenderView *view, EffectWindow *w, Win
 {
     // While a copy is due, nothing may hide part of the wallpaper from the
     // drawing (windows count as see-through for that one frame).
-    if (m_target > 0.0 && !w->isDesktop()) {
-        for (const auto &copy : std::as_const(m_copies)) {
-            if (copy->stale) {
-                data.setTranslucent();
-                break;
-            }
-        }
+    if (m_needWallpaper && !w->isDesktop()) {
+        data.setTranslucent();
     }
     effects->prePaintWindow(view, w, data);
 }
@@ -228,8 +230,6 @@ void TachiFocusBlurEffect::postPaintScreen()
 {
     if (m_level != m_target) {
         repaintDesktops();
-    } else {
-        m_clock.restart();
     }
     effects->postPaintScreen();
 }

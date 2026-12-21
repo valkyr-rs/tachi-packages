@@ -4,7 +4,7 @@
 # hook script is a small C program, so updates no longer start Python.
 pkgname=tachi-snap-pac
 pkgver=3.0.1
-pkgrel=2
+pkgrel=4
 pkgdesc='Pacman hooks that take snapper snapshots before and after updates (C version of snap-pac)'
 arch=('aarch64')
 license=('GPL-2.0-or-later')
@@ -21,8 +21,8 @@ source=(tachi-snap-pac.c
         zz-snap-pac-post.hook
         snap-pac.ini
         LICENSE)
-sha256sums=('375d7ddc37db796e7021c8f2bd7c3e3e1de8523ecf2208c2830a6997ec2dde3d'
-            '8cc1358be9a566493520aaf43dc3351b65a3a2fc10ac1cc03a08d675a769d6e9'
+sha256sums=('f5195e9ad856fb4fdea67afb409c7083a1f9dd97c3a3d3e448f2c7fd9c02c295'
+            'af02093cbf1a91612ef50e93edb784ef1ebb160f61f92e986b63c717f909010c'
             'b59da44a5617968f5bdde331797fcdd50ab89ee5c28c917d9580a81f7ad65137'
             'ab51301b5a2795ef3bbd1e2895ebf202272cb6e3ee2cf08c013dcf02a480f3af'
             'c8a53bc0655b30be1aa412f9de1d70c2310daafd391aa1a34f5b6749781598c3'

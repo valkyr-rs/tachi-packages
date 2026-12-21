@@ -1,0 +1,45 @@
+# Tachi's own scheduler: BPFLand (sched-ext/scx 4c41df558, scx_bpfland
+# 1.1.6) with a loader in C instead of Rust, and Tachi's additions:
+# urgent tasks (the app in front, the screen and sound, and the chain they
+# wake) run first and on the fastest cores, a busy one moves to a faster
+# core at the tick; hidden apps take the slowest cores, and stay off the
+# fastest on battery and in games where affinity permits. Remote searches
+# prefer active clusters. Work accounts for capacity and frequency.
+# Optional DRM, AGX and thermal inputs guide frame and batch scheduling.
+# scx_loader runs it when it is chosen in Control Centre.
+pkgname=scx-tachi
+pkgver=0.5.1
+pkgrel=1
+pkgdesc="Tachi's scheduler: BPFLand that follows the app you're using"
+arch=('aarch64')
+url='https://github.com/valkyr-rs/tachi-packages'
+license=('GPL-2.0-only')
+depends=('libbpf' 'libelf' 'zlib' 'systemd-libs')
+optdepends=('tachi-power>=0.1.13-5: per-cluster CPU energy model')
+makedepends=('clang>=22' 'llvm' 'bpf' 'make')
+# Built from the files beside this recipe (copied in prepare()).
+
+prepare() {
+  rm -rf tree
+  mkdir tree
+  cp -r "$startdir/Makefile" "$startdir/sched" "$startdir/include" "$startdir/tests" tree/
+}
+
+build() {
+  cd tree
+  # BPF code takes no C flags from makepkg; the loader takes them all.
+  make CFLAGS="$CFLAGS -mcpu=apple-m1" LDFLAGS="$LDFLAGS"
+}
+
+check() {
+  cd tree
+  # Option values, topology and core ranking (from a made-up M4 Pro), and
+  # what the scheduling code holds. Attaching needs root and Tachi's
+  # kernel: that is tested on a Tachi machine, not here.
+  tests/check.sh build/scx_tachi build/linked.bpf.o
+}
+
+package() {
+  install -Dm755 tree/build/scx_tachi "$pkgdir/usr/bin/scx_tachi"
+  install -Dm644 "$startdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

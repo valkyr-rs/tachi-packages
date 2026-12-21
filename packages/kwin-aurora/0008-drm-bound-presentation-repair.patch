@@ -1,0 +1,210 @@
+Subject: [PATCH] backends/drm: bound presentation repair after failed commits
+
+When even the primary layer fails, querying outputs recreates the scene
+views and schedules another repaint. A bad link also forces a modeset,
+whose failure queues the same query. Repeating either path immediately
+can keep the compositor busy indefinitely.
+
+Coalesce both repairs on the affected GPU. Allow the first rescan on
+the next event loop turn and at most one per second thereafter. Hold
+one render loop inhibition per failed output until the rescan so that
+damage cannot bypass the limit. A real hotplug query supersedes the
+timer. Keep the normal link retraining and layer fallbacks intact.
+
+Signed-off-by: DjDeveloperr <43033058+DjDeveloperr@users.noreply.github.com>
+---
+diff --git a/autotests/drm/mockDrmTest.cpp b/autotests/drm/mockDrmTest.cpp
+--- a/autotests/drm/mockDrmTest.cpp
++++ b/autotests/drm/mockDrmTest.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include "core/gpumanager.h"
+ #include "core/outputlayer.h"
++#include "core/renderloop_p.h"
+ #include "core/session.h"
+ #include "drm_backend.h"
+ #include "drm_connector.h"
+@@ -76,6 +77,7 @@
+     void cleanup();
+ 
+     void testAmsDetection();
++    void testPresentationRepair();
+     void testOutputDetection_data();
+     void testOutputDetection();
+     void testZeroModesHandling();
+@@ -145,6 +147,52 @@
+         gpu.reset();
+         verifyCleanup(mockGpu.get());
+     }
++}
++
++void DrmTest::testPresentationRepair()
++{
++    const auto mockGpu = findPrimaryDevice(2);
++    QVERIFY(mockGpu);
++    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
++    mockGpu->connectors.push_back(std::make_shared<MockConnector>(mockGpu.get()));
++    const auto session = Session::create(Session::Type::Noop);
++    const auto backend = std::make_unique<DrmBackend>(session.get());
++    auto gpu = std::make_unique<DrmGpu>(backend.get(), mockGpu->fd, DrmDevice::open(mockGpu->devNode));
++    QVERIFY(gpu->updateOutputs());
++    const auto outputs = gpu->drmOutputs();
++    QCOMPARE(outputs.size(), 2);
++    // Keep a separate inhibition like DPMS, as this test has no compositor.
++    for (auto output : outputs) {
++        output->renderLoop()->inhibit();
++    }
++    const auto first = RenderLoopPrivate::get(outputs[0]->renderLoop());
++    const auto second = RenderLoopPrivate::get(outputs[1]->renderLoop());
++    QSignalSpy queries(backend.get(), &DrmBackend::outputsQueried);
++    outputs[0]->repairPresentation();
++    outputs[0]->repairPresentation();
++    QCOMPARE(first->inhibitCount, 2);
++    QCOMPARE(second->inhibitCount, 1);
++    QCOMPARE(queries.count(), 0);
++    QTRY_COMPARE(queries.count(), 1);
++    QCOMPARE(first->inhibitCount, 1);
++
++    // A burst on both outputs must neither spin nor postpone the retry.
++    for (int i = 0; i < 100; ++i) {
++        outputs[i % 2]->repairPresentation();
++    }
++    QCOMPARE(first->inhibitCount, 2);
++    QCOMPARE(second->inhibitCount, 2);
++    QCoreApplication::processEvents();
++    QCOMPARE(queries.count(), 1);
++    QTRY_COMPARE(queries.count(), 2);
++    QCOMPARE(first->inhibitCount, 1);
++    QCOMPARE(second->inhibitCount, 1);
++
++    // A hotplug scan supersedes a queued repair.
++    outputs[0]->repairPresentation();
++    QVERIFY(gpu->updateOutputs());
++    QCOMPARE(first->inhibitCount, 1);
++    QVERIFY(!queries.wait(1100));
+ }
+ 
+ void DrmTest::testOutputDetection_data()
+diff --git a/src/backends/drm/drm_gpu.h b/src/backends/drm/drm_gpu.h
+--- a/src/backends/drm/drm_gpu.h
++++ b/src/backends/drm/drm_gpu.h
+@@ -106,6 +106,7 @@
+     RenderDevice *renderDevice() const;
+ 
+     bool updateOutputs();
++    void schedulePresentationRepair(DrmOutput *failedOutput);
+     void removeOutputs();
+ 
+     std::expected<void, OutputError> testPendingConfiguration();
+@@ -137,6 +138,7 @@
+     void initDrmResources();
+     void forgetBufferObject(QObject *buf);
+     void doModeset();
++    void cancelPresentationRepair();
+     void setRenderDevice(RenderDevice *device);
+     void updateRenderDevice();
+ 
+@@ -184,6 +186,9 @@
+     QHash<GraphicsBuffer *, std::weak_ptr<DrmFramebufferData>> m_fbCache;
+     std::vector<std::unique_ptr<DrmCommit>> m_defunctCommits;
+     QTimer m_delayedModesetTimer;
++    QTimer m_repairTimer;
++    std::chrono::steady_clock::time_point m_nextRepair{};
++    QList<QPointer<DrmOutput>> m_repairOutputs;
+ };
+ 
+ }
+diff --git a/src/backends/drm/drm_gpu.cpp b/src/backends/drm/drm_gpu.cpp
+--- a/src/backends/drm/drm_gpu.cpp
++++ b/src/backends/drm/drm_gpu.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "core/gbmgraphicsbufferallocator.h"
+ #include "core/gpumanager.h"
++#include "core/renderloop.h"
+ #include "core/session.h"
+ #include "drm_backend.h"
+ #include "drm_buffer.h"
+@@ -113,6 +114,16 @@
+         m_asyncPageflipSupported = drmGetCap(fd, DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP, &capability) == 0 && capability == 1;
+     }
+ 
++    m_repairTimer.setSingleShot(true);
++    m_repairTimer.setTimerType(Qt::PreciseTimer);
++    connect(&m_repairTimer, &QTimer::timeout, this, [this] {
++        // Permit immediate recovery after an isolated failure, but limit
++        // persistent failures to one repair scan per second on this GPU.
++        m_nextRepair = std::chrono::steady_clock::now() + 1s;
++        cancelPresentationRepair();
++        m_platform->updateOutputs(this);
++    });
++
+     m_delayedModesetTimer.setInterval(0);
+     m_delayedModesetTimer.setSingleShot(true);
+     connect(&m_delayedModesetTimer, &QTimer::timeout, this, &DrmGpu::doModeset);
+@@ -265,8 +276,38 @@
+     }
+ }
+ 
++void DrmGpu::schedulePresentationRepair(DrmOutput *failedOutput)
++{
++    // A failed modeset covers all its submitted frames. Hold just the
++    // affected loops so new damage cannot bypass the repair timer.
++    for (DrmOutput *output : std::as_const(m_drmOutputs)) {
++        const bool failed = failedOutput ? output == failedOutput : m_pendingModesetFrames.contains(output->pipeline());
++        if (failed && !m_repairOutputs.contains(output)) {
++            output->renderLoop()->inhibit();
++            m_repairOutputs.append(output);
++        }
++    }
++    if (!m_repairTimer.isActive()) {
++        const auto remaining = m_nextRepair - std::chrono::steady_clock::now();
++        m_repairTimer.start(std::max(0ms, std::chrono::ceil<std::chrono::milliseconds>(remaining)));
++    }
++}
++
++void DrmGpu::cancelPresentationRepair()
++{
++    m_repairTimer.stop();
++    for (const auto &output : std::as_const(m_repairOutputs)) {
++        if (output) {
++            output->renderLoop()->uninhibit();
++        }
++    }
++    m_repairOutputs.clear();
++}
++
+ bool DrmGpu::updateOutputs()
+ {
++    // A real hotplug or session resume supersedes a pending repair.
++    cancelPresentationRepair();
+     DrmUniquePtr<drmModeRes> resources(drmModeGetResources(m_fd));
+     if (!resources) {
+         qCWarning(KWIN_DRM) << "drmModeGetResources failed:" << strerror(errno);
+@@ -845,9 +886,7 @@
+         }
+     } else {
+         qCCritical(KWIN_DRM, "Modeset failed: %s", qPrintable(ret.error().message));
+-        QTimer::singleShot(0, m_platform, [backend = m_platform]() {
+-            backend->updateOutputs();
+-        });
++        schedulePresentationRepair(nullptr);
+     }
+     m_pendingModesetFrames.clear();
+     m_inModeset = false;
+diff --git a/src/backends/drm/drm_output.cpp b/src/backends/drm/drm_output.cpp
+--- a/src/backends/drm/drm_output.cpp
++++ b/src/backends/drm/drm_output.cpp
+@@ -358,11 +358,7 @@
+ 
+ void DrmOutput::repairPresentation()
+ {
+-    // read back drm properties, most likely our info is out of date somehow
+-    // or we need a modeset
+-    QTimer::singleShot(0, m_gpu->platform(), [backend = m_gpu->platform()]() {
+-        backend->updateOutputs();
+-    });
++    m_gpu->schedulePresentationRepair(this);
+ }
+ 
+ bool DrmOutput::recommendsOverlayUse() const

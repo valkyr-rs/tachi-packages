@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tachi: menu and list items. Plain rounded highlight in the colour scheme's highlight colour; nine pieces that never overlap, so no line shows through short rows. GPL-2.0-or-later. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="0 0 100 50">
+<style type="text/css" id="current-color-scheme">.ColorScheme-Highlight { color:#b6a6e0; }</style>
+<path id="hover-topleft" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" d="M10,16 A6,6 0 0 1 16,10 L16,16 Z"/>
+<rect id="hover-top" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" x="16" y="10" width="6" height="6"/>
+<path id="hover-topright" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" d="M22,10 A6,6 0 0 1 28,16 L22,16 Z"/>
+<rect id="hover-left" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" x="10" y="16" width="6" height="6"/>
+<rect id="hover-center" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" x="16" y="16" width="6" height="6"/>
+<rect id="hover-right" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" x="22" y="16" width="6" height="6"/>
+<path id="hover-bottomleft" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" d="M10,22 L16,22 L16,28 A6,6 0 0 1 10,22 Z"/>
+<rect id="hover-bottom" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" x="16" y="22" width="6" height="6"/>
+<path id="hover-bottomright" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.35" d="M22,22 L28,22 A6,6 0 0 1 22,28 Z"/>
+<rect id="hover-hint-left-margin" style="fill:none" x="10" y="32" width="8" height="2"/>
+<rect id="hover-hint-right-margin" style="fill:none" x="20" y="32" width="8" height="2"/>
+<rect id="hover-hint-top-margin" style="fill:none" x="30" y="32" width="2" height="3"/>
+<rect id="hover-hint-bottom-margin" style="fill:none" x="34" y="32" width="2" height="3"/>
+<path id="pressed-topleft" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" d="M50,16 A6,6 0 0 1 56,10 L56,16 Z"/>
+<rect id="pressed-top" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" x="56" y="10" width="6" height="6"/>
+<path id="pressed-topright" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" d="M62,10 A6,6 0 0 1 68,16 L62,16 Z"/>
+<rect id="pressed-left" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" x="50" y="16" width="6" height="6"/>
+<rect id="pressed-center" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" x="56" y="16" width="6" height="6"/>
+<rect id="pressed-right" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" x="62" y="16" width="6" height="6"/>
+<path id="pressed-bottomleft" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" d="M50,22 L56,22 L56,28 A6,6 0 0 1 50,22 Z"/>
+<rect id="pressed-bottom" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" x="56" y="22" width="6" height="6"/>
+<path id="pressed-bottomright" class="ColorScheme-Highlight" style="fill:currentColor;opacity:0.5" d="M62,22 L68,22 A6,6 0 0 1 62,28 Z"/>
+<rect id="pressed-hint-left-margin" style="fill:none" x="50" y="32" width="8" height="2"/>
+<rect id="pressed-hint-right-margin" style="fill:none" x="60" y="32" width="8" height="2"/>
+<rect id="pressed-hint-top-margin" style="fill:none" x="70" y="32" width="2" height="3"/>
+<rect id="pressed-hint-bottom-margin" style="fill:none" x="74" y="32" width="2" height="3"/>
+</svg>

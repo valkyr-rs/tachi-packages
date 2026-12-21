@@ -1,35 +1,108 @@
-#!/bin/sh
-# Starts Decky for the Mac's main user (the first normal account, user id 1000),
-# with the same folder layout as a Steam Deck (~/homebrew) so plugins find their files.
+#!/bin/bash
+# Starts Decky for the account whose Steam is open, with the same folder
+# layout as a Steam Deck (~/homebrew) so plugins find their files.
+# Tachi runs Decky only while Steam is open: Tachi's steam launcher leaves
+# /run/user/UID/tachi-steam-running with its process number, which starts
+# this (decky-loader.path). When that Steam process ends, Decky is stopped and
+# the note is removed, so nothing of Decky runs until Steam is opened again.
+# While the note is there this must not end: decky-loader.path would start it
+# again at once, and after a few of those systemd gives up on both for good.
+#
+# Decky itself runs as that user, never as root. Upstream Decky runs as root
+# and loads "root" plugins from ~/homebrew/plugins, a folder the user owns:
+# any program the user runs could drop a plugin there and get root with no
+# password. Here every plugin runs with the user's own rights; plugins that
+# need root for a system change (CPU or fan tweaks) can't make it.
 set -eu
-entry=$(getent passwd 1000) || { echo "decky-loader: no user with id 1000 yet" >&2; exit 0; }
-user=${entry%%:*}
+# When Decky ends on its own while Steam is open it is started again after
+# these seconds; after the last one it stays off until Steam is reopened.
+delays=(2 10 60 300)
+found=
+for note in /run/user/*/tachi-steam-running; do
+  [ -f "$note" ] || continue
+  uid=${note#/run/user/}
+  uid=${uid%%/*}
+  case $uid in '' | *[!0-9]*) continue ;; esac
+  [ "$uid" -ge 1000 ] || continue
+  entry=$(getent passwd "$uid") || continue
+  user=${entry%%:*}
+  # The note is the user's file, so it is read and removed as the user too.
+  steam=$(runuser -u "$user" -- head -c 16 "$note" 2>/dev/null | tr -dc 0-9) || steam=
+  if [ -n "$steam" ] && [ "$(stat -c %u "/proc/$steam" 2>/dev/null)" = "$uid" ]; then
+    found=1
+    break
+  fi
+  runuser -u "$user" -- rm -f "$note"
+done
+[ -n "$found" ] || exit 0
 home=$(printf '%s\n' "$entry" | cut -d: -f6)
 brew="$home/homebrew"
-# Everything in the user's home is made by the user, never by root: root
-# following a link the user planted could take over any file on the Mac.
-as_user() { runuser -u "$user" -- "$@"; }
-as_user mkdir -p "$brew/plugins" "$brew/services"
-as_user sh -c 'printf "v4.0.0\n" > "$1"' sh "$brew/services/.loader.version"
+# Everything from here runs as the user: nothing in their home is touched
+# by root, and Decky gets no more rights than the user has.
+as_user() {
+  runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" \
+    XDG_RUNTIME_DIR="/run/user/$uid" "$@"
+}
+prepare() {
+  as_user mkdir -p "$brew/plugins" "$brew/services" &&
+    as_user sh -c 'printf "v4.0.0\n" > "$1"' sh "$brew/services/.loader.version" &&
+    cd "$brew/services"
+}
+steam_open() { kill -0 "$steam" 2>/dev/null; }
 # Decky talks to Steam's screens through Steam's local debugging port; Steam
 # turns that port on when it starts and finds .cef-enable-remote-debugging
-# in its folder. On a new account Steam's folder appears only when Steam is
-# first opened, after Decky has started, so look for it every two seconds
-# until the file is there, then stop looking. Steam restarts itself after its
-# first update, and from then on Decky connects.
+# in its folder. On a new account Steam's folder appears only after Steam's
+# first start, so look for it every two seconds until the file is there.
+# Steam restarts itself after its first update, and from then on Decky connects.
+# Switching Decky off (Tachi Control Centre) or removing it deletes the file.
 mark_steam() {
   as_user sh -c '[ -d "$1" ] || exit 1
     [ -e "$1/.cef-enable-remote-debugging" ] || : > "$1/.cef-enable-remote-debugging"' \
     sh "$home/.steam/steam" 2>/dev/null
 }
 if ! mark_steam; then
-  decky=$$
   (
-    while kill -0 "$decky" 2>/dev/null && ! mark_steam; do
+    while steam_open && ! mark_steam; do
       sleep 2
     done
   ) &
 fi
-cd "$brew/services"
-export UNPRIVILEGED_USER="$user" UNPRIVILEGED_PATH="$brew" PRIVILEGED_PATH="$brew" LOG_LEVEL=INFO
-exec /usr/lib/decky-loader/PluginLoader
+stop_decky() {
+  [ -n "$decky" ] || return 0
+  kill -TERM "$decky" 2>/dev/null || :
+  timeout 10 waitpid "$decky" 2>/dev/null || kill -KILL "$decky" 2>/dev/null || :
+  decky=
+}
+tries=0
+decky=
+while steam_open; do
+  started=$SECONDS
+  if prepare; then
+    # exec: $decky is runuser itself, which passes a stop on to Decky.
+    (exec runuser -u "$user" -- env HOME="$home" USER="$user" LOGNAME="$user" XDG_RUNTIME_DIR="/run/user/$uid" \
+      UNPRIVILEGED_USER="$user" UNPRIVILEGED_PATH="$brew" PRIVILEGED_PATH="$brew" LOG_LEVEL=INFO \
+      /usr/lib/decky-loader/PluginLoader) &
+    decky=$!
+    # Sleep until Steam or Decky ends (no polling).
+    waitpid "$steam" &
+    watch=$!
+    wait -n "$decky" "$watch" || :
+    kill "$watch" 2>/dev/null || :
+    steam_open || break
+    # Never two of them, should only the watch have ended.
+    stop_decky
+  fi
+  # One that ran for ten minutes was working: count from the start again.
+  [ $((SECONDS - started)) -lt 600 ] || tries=0
+  if [ "$tries" -ge "${#delays[@]}" ]; then
+    echo "Decky keeps ending; it stays off until Steam is opened again" >&2
+    while steam_open && ! waitpid "$steam"; do sleep 30; done
+    break
+  fi
+  echo "Decky ended while Steam is open; starting it again in ${delays[tries]} s" >&2
+  timeout "${delays[tries]}" waitpid "$steam" || :
+  tries=$((tries + 1))
+done
+runuser -u "$user" -- rm -f "/run/user/$uid/tachi-steam-running"
+stop_decky
+exit 0

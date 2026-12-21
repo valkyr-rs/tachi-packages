@@ -1,0 +1,52 @@
+# Tachi: Aurora's recipe (alarm-aurora packages/libva-v4l2-request-avd) built from the
+# newest commit of its source; scripts/sync-aurora-sources.py keeps it there.
+pkgname=libva-v4l2-request-avd
+pkgver=1.3.r11
+pkgrel=13.202612191143
+pkgdesc='VA-API driver for the AVD V4L2 Request decoder and AVE V4L2 M2M encoder'
+arch=('aarch64')
+groups=('aurora-platform-apple-silicon')
+url='https://github.com/aurora-silicon/libva-v4l2_request'
+license=('GPL-3.0-or-later')
+_commit=50a08c741eb22a7cc155b65d0c06b017fa70e506
+depends=('glibc' 'libdrm' 'libva')
+makedepends=('meson' 'ninja' 'pkgconf' 'linux-api-headers')
+backup=('etc/profile.d/aurora-vaapi.sh')
+source=("$pkgname-$_commit.tar.gz::https://codeload.github.com/aurora-silicon/libva-v4l2_request/tar.gz/$_commit"
+        60-aurora-vaapi.conf
+        aurora-vaapi.sh)
+sha256sums=('e401c3716c5068dfc616ec54580fd1186829e38ab27d851db22df093070d9378'
+            '57561c64436f3de1f221e369f8761a457ebeecada101771b724ee45a7fcc5e2a'
+            '59934048cc470e9e775399a77d062ff5af084293bf9c21139bfcbf52fb89acfd')
+
+build() {
+  arch-meson "libva-v4l2_request-$_commit" build \
+    --libdir=lib \
+    -Ddriverdir=/usr/lib/dri \
+    -Dstrip=false \
+    -Dcodec_h264=enabled \
+    -Dcodec_hevc=enabled \
+    -Dcodec_vp9=enabled \
+    -Dcodec_av1=enabled
+  meson compile -C build
+}
+
+check() {
+  meson test -C build --print-errorlogs --num-processes 4
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+  # Aurora kernels name the AGX render node driver "aurora" (drm/asahi) or
+  # "aurora-agx" (drm/aurora).
+  ln -s v4l2_request_drv_video.so "$pkgdir/usr/lib/dri/aurora_drv_video.so"
+  ln -s v4l2_request_drv_video.so "$pkgdir/usr/lib/dri/aurora-agx_drv_video.so"
+  install -Dm644 "$srcdir/60-aurora-vaapi.conf" \
+    "$pkgdir/usr/lib/environment.d/60-aurora-vaapi.conf"
+  install -Dm644 "$srcdir/aurora-vaapi.sh" \
+    "$pkgdir/etc/profile.d/aurora-vaapi.sh"
+  install -Dm644 "libva-v4l2_request-$_commit/COPYING" \
+    "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+  install -Dm644 "libva-v4l2_request-$_commit/docs/SUPPORT.md" \
+    "$pkgdir/usr/share/doc/$pkgname/SUPPORT.md"
+}

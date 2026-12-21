@@ -1,0 +1,63 @@
+# Tachi: Aurora's recipe (alarm-aurora packages/aurora-stub-tools) built from the
+# newest commit of its source; scripts/sync-aurora-sources.py keeps it there.
+# Maintainer: Aurora Silicon <ryan@aurorasilicon.org>
+pkgname=aurora-stub-tools
+pkgver=0.1.0
+pkgrel=3.202612210224
+_commit=16766a1fcda88c2c4d97c142f5379a317069de98
+_sha256=83a343b697877991762423410709d659ebbe42429315fd42cb7466f12dc85630
+_installer_commit=5e09b01ddb47354943746590196a86e6dc80b862
+_installer_sha256=d1dd8b7571958df437b4f5637328f4d4f54ce95f10236d41aea3dfca24455ede
+pkgdesc='Aurora Silicon APFS and boot-stub upgrade tools'
+arch=('aarch64')
+url='https://github.com/aurora-silicon/apfs'
+license=('MIT' 'GPL-2.0-only')
+makedepends=('rust' 'cargo' 'make' 'python')
+optdepends=('cryptsetup: inspect encrypted Linux roots during stub upgrades')
+provides=('aurora-stub' 'apfuse' 'aurora-upgrade')
+backup=('etc/aurora/channel')
+install=aurora-stub-tools.install
+source=(
+  "apfs-${_commit}.tar.gz::https://codeload.github.com/aurora-silicon/apfs/tar.gz/${_commit}"
+  "aurora-installer-${_installer_commit}.tar.gz::https://codeload.github.com/aurora-silicon/aurora-installer/tar.gz/${_installer_commit}"
+)
+sha256sums=(
+  "$_sha256"
+  "$_installer_sha256"
+)
+
+build() {
+  cd "$srcdir/apfs-$_commit"
+  cargo build --locked --release -p aurora-stub -p apfuse-cli
+}
+
+check() {
+  cd "$srcdir/apfs-$_commit"
+  cargo test --locked -p apfuse-cli
+  make -C "$srcdir/aurora-installer-$_installer_commit/tools/upgrade" check
+}
+
+package() {
+  depends=('openssl' 'aurora-bless' 'aurora-nvram' 'bash' 'coreutils' 'curl' 'e2fsprogs' 'python' 'systemd' 'util-linux' 'zstd')
+  cd "$srcdir/apfs-$_commit"
+  mkdir -p "$pkgdir"
+  # Testing is the beta channel: install-beta ships the 11 pinned Stage 1
+  # metadata keys and /etc/aurora/channel (beta). A stable package must not.
+  make -C crates/aurora-stub install-beta DESTDIR="$pkgdir"
+  install -Dm0755 target/release/apfuse "$pkgdir/usr/bin/apfuse"
+  install -Dm0644 /dev/stdin "$pkgdir/usr/lib/systemd/system-preset/85-aurora-upgrade.preset" <<'EOF'
+enable aurora-stub-finish.service
+EOF
+  make -C "$srcdir/aurora-installer-$_installer_commit/tools/upgrade" install DESTDIR="$pkgdir" PREFIX=/usr
+  # Recovery helpers execute inside macOS 1TR: keep their upstream #!/bin/sh interpreters.
+  cmp "$srcdir/aurora-installer-$_installer_commit/tools/upgrade/aurora-stage1-enrol.sh" "$pkgdir/usr/lib/aurora/aurora-stage1-enrol.sh"
+  cmp "$srcdir/aurora-installer-$_installer_commit/tools/upgrade/aurora-auth-pty.sh" "$pkgdir/usr/lib/aurora/aurora-auth-pty.sh"
+  install -Dm0644 \
+    LICENSES/MIT.txt \
+    LICENSES/GPL-2.0.txt \
+    LICENSES/BSD-3-Clause-lzfse.txt \
+    LICENSES/Unicode-3.0.txt \
+    -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm0644 "$srcdir/aurora-installer-$_installer_commit/tools/upgrade/README.md" "$pkgdir/usr/share/doc/$pkgname/README.aurora-upgrade.md"
+  install -Dm0644 docs/upgrade-stub.md "$pkgdir/usr/share/doc/$pkgname/upgrade-stub.md"
+}

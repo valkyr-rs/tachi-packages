@@ -40,12 +40,13 @@
  *     never followed through a symlink, is always created fresh, and is only
  *     believed if it belongs to us. A file planted there by someone else can
  *     no longer steer a root write or feed snapper a made-up number.
- *  3. If snapper fails, this says so. The original printed an empty number
- *     and carried on. The exit status stays the same as the original's (0:
- *     the original never looked at snapper's result), so a broken snapper
- *     still doesn't block system updates through the pre hook's AbortOnFail.
- *     No pre number is kept from a failed pre snapshot, so the post hook
- *     takes a single snapshot instead of failing with an empty pre number.
+ *  3. If snapper fails or is not installed, this says so. The original
+ *     printed an empty number and carried on. The exit status stays the same
+ *     as the original's (0: the original never looked at snapper's result),
+ *     so a broken snapper still doesn't block system updates through the pre
+ *     hook's AbortOnFail. No pre number is kept from a failed pre snapshot,
+ *     so the post hook takes a single snapshot instead of failing with an
+ *     empty pre number.
  *  4. Python's ConfigParser treats '%' in values as a template sign. The
  *     original put the pacman command line in as a default value, so a
  *     pacman command containing '%' (say, --print-format %n) crashed it.
@@ -53,16 +54,39 @@
  *     plain text. '%' templates written in snap-pac.ini still work exactly
  *     as before ("%%" and "%(name)s").
  *
- * Anything else the original didn't expect (a malformed snap-pac.ini, bad
- * JSON in it, a missing snapper config file) ended it with a Python traceback
- * and exit status 1, which in the pre hook stops the pacman transaction.
- * Those cases end the same way here, with a one-line message instead.
+ *  5. Tachi: nothing wrong with the settings or with snapper ever stops an
+ *     update. In the original, anything it didn't expect (a malformed
+ *     snap-pac.ini, bad JSON in it, a missing snapper config file) ended it
+ *     with a Python traceback and exit status 1, which through the pre
+ *     hook's AbortOnFail made pacman refuse every install, upgrade and
+ *     removal until someone repaired the file by hand. Here every one of
+ *     those cases, and snapper failing or missing, ends with exit status 0:
+ *     the update goes ahead without an undo point, and that is made known
+ *     three ways:
+ *       - one line on stderr (so in pacman's output):
+ *         "Tachi: no undo point was made before this update: <reason> The
+ *         update continues."
+ *       - one warning-level line in the system log, with the detail;
+ *       - a lasting notice, the file /var/lib/tachi/snapshot-missed: two
+ *         lines, the time (ISO 8601, UTC) and the reason in plain words. It
+ *         is written under a temporary name and renamed into place, never
+ *         through a symlink. The next pre hook run in which every snapshot
+ *         works removes it.
+ *     The post hook can't stop anything; its problems are also reported in
+ *     one line with exit status 0, without the notice.
+ *     No configuration to snapshot (say, the set-up at first boot failed)
+ *     counts the same on a Btrfs system; the original said nothing. It
+ *     stays quiet where snapshots can't be taken anyway (another
+ *     filesystem, a chroot) and where snap-pac.ini switches root's off.
+ *     Only a wrong command line (a mistake in the hook file itself) still
+ *     ends with status 2, and SNAP_PAC_SKIP still skips quietly.
  */
 
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/magic.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -71,8 +95,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -82,12 +109,14 @@ extern char **environ;
 /* Paths the tests point elsewhere. */
 static const char *proc1_root = "/proc/1/root/.";
 static const char *proc_dir = "/proc";
+static const char *notice_dir = "/var/lib/tachi";
 
 /* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
 
 /* The message for the last thing that went wrong. Parsing functions fill it
- * and return -1; main prints it and exits with 1, like a Python traceback. */
+ * and return -1; main turns it into the "no undo point" report and carries
+ * on with exit status 0, so the update is never stopped. */
 static char err_msg[1024];
 
 __attribute__((format(printf, 1, 2))) static int seterr(const char *fmt, ...)
@@ -1563,8 +1592,8 @@ static char *python_tempdir(void)
 
 /* Tachi: where the pre hook leaves its note for the post hook. Run as root
  * (under pacman), a folder only root can write: in /tmp any user could
- * make a folder at the note's name, so the pre hook fails and, with
- * AbortOnFail, pacman refuses every update. Otherwise Python's choice. */
+ * make a folder at the note's name, so the pre hook could never keep its
+ * snapshot number. Otherwise Python's choice. */
 #define TACHI_STATE_DIR "/run/snap-pac"
 static char *state_dir(void)
 {
@@ -1752,6 +1781,8 @@ static void build_snapper_argv(slist *argv, const char *config, const char *type
     sl_push(argv, type);
 }
 
+static bool run_not_found; /* the last run_capture: no such program */
+
 /* Runs the command (found on PATH, like the original's shell did) with its
  * output collected and newlines as Python reads them, trailing ones removed.
  * Returns 0 if it ran and exited 0, else -1 with err_msg set; *out is always
@@ -1760,6 +1791,7 @@ static int run_capture(char *const argv[], char **out)
 {
     int fds[2];
     *out = xstrdup("");
+    run_not_found = false;
     if (pipe2(fds, O_CLOEXEC) < 0)
         return seterr("pipe: %s", strerror(errno));
     posix_spawn_file_actions_t fa;
@@ -1771,6 +1803,7 @@ static int run_capture(char *const argv[], char **out)
     close(fds[1]);
     if (e != 0) {
         close(fds[0]);
+        run_not_found = e == ENOENT;
         return seterr("cannot run %s: %s", argv[0], strerror(e));
     }
     sbuf b = {0};
@@ -1967,12 +2000,174 @@ static int detect_chroot(bool *chroot)
 
 /* ------------------------------------------------------------------------- */
 
-static int fail(void)
+static int write_all(int fd, const char *s, size_t len)
 {
-    fprintf(stderr, PROG ": error: %s\n", err_msg);
-    return 1;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, s + off, len - off);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            return -1;
+        off += (size_t)n;
+    }
+    return 0;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Tachi: telling people that an update went ahead without an undo point     */
+
+#define NOTICE_FILE "snapshot-missed"
+
+/* Why no undo point was made, in plain words. These go in pacman's output
+ * and in the notice file, so they are whole sentences without jargon. */
+#define WHY_SETTINGS_UNREADABLE "The snapshot settings file could not be read."
+#define WHY_SETTINGS_WRONG "The snapshot settings file has a mistake in it."
+#define WHY_TOOL_SETTINGS "The snapshot tool's own settings could not be read."
+#define WHY_NOT_READY "The snapshot could not be prepared."
+#define WHY_TOOL_MISSING "The snapshot tool is not installed."
+#define WHY_TOOL_FAILED "The snapshot tool failed."
+#define WHY_NOT_SET_UP "Snapshots are not set up on this Mac."
+
+/* The first thing that went wrong in this run: the plain reason, and the
+ * exact message behind it for the system log. */
+typedef struct {
+    const char *reason; /* NULL while nothing has gone wrong */
+    char detail[sizeof err_msg];
+} missed;
+
+static void miss(missed *m, const char *reason)
+{
+    if (m->reason)
+        return;
+    m->reason = reason;
+    memcpy(m->detail, err_msg, sizeof m->detail);
+    m->detail[sizeof m->detail - 1] = '\0';
+}
+
+/* Whether the system can take snapshots at all. The tests put their own
+ * answer here. */
+static bool root_btrfs(void)
+{
+    struct statfs fs;
+    return statfs("/", &fs) == 0 && fs.f_type == BTRFS_SUPER_MAGIC;
+}
+static bool (*root_is_btrfs)(void) = root_btrfs;
+
+/* One warning-level line in the system log. The tests put their own
+ * function here, so they never write to the real log. */
+static void notice_syslog(const char *text)
+{
+    openlog(PROG, 0, LOG_DAEMON);
+    syslog(LOG_WARNING, "%s", text);
+    closelog();
+}
+static void (*notice_log)(const char *text) = notice_syslog;
+
+/* The lasting notice: <notice_dir>/snapshot-missed, two lines, the time in
+ * UTC and the reason. Written under a temporary name in the same folder and
+ * renamed into place, so a reader never sees half a file; neither the folder
+ * nor the file is opened through a symlink. Returns -1 with err_msg set. */
+static int notice_write(const char *reason)
+{
+    bool made_dir = mkdir(notice_dir, 0755) == 0;
+    if (!made_dir && errno != EEXIST)
+        return seterr("%s: %s", notice_dir, strerror(errno));
+    int dfd = open(notice_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0)
+        return seterr("%s: %s", notice_dir, strerror(errno));
+    if (made_dir)
+        fchmod(dfd, 0755); /* whatever the umask was */
+
+    char stamp[32] = "";
+    time_t now = time(NULL);
+    struct tm tm;
+    if (!gmtime_r(&now, &tm) || !strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &tm))
+        snprintf(stamp, sizeof stamp, "1970-01-01T00:00:00Z");
+    sbuf text = {0};
+    sb_add(&text, stamp);
+    sb_addc(&text, '\n');
+    sb_add(&text, reason);
+    sb_addc(&text, '\n');
+
+    char tmp[64];
+    snprintf(tmp, sizeof tmp, "." NOTICE_FILE ".%ld.tmp", (long)getpid());
+    int fd = -1, e = EEXIST;
+    for (int tries = 0; tries < 3 && fd < 0; tries++) {
+        if (unlinkat(dfd, tmp, 0) < 0 && errno != ENOENT) {
+            e = errno;
+            break;
+        }
+        fd = openat(dfd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0 && (e = errno) != EEXIST)
+            break;
+    }
+    int rc = 0;
+    if (fd < 0) {
+        rc = seterr("%s/%s: %s", notice_dir, tmp, strerror(e));
+    } else {
+        bool ok = fchmod(fd, 0644) == 0 && write_all(fd, text.s, text.len) == 0;
+        e = errno;
+        if (close(fd) < 0 && ok) {
+            ok = false;
+            e = errno;
+        }
+        if (ok && renameat(dfd, tmp, dfd, NOTICE_FILE) < 0) {
+            ok = false;
+            e = errno;
+        }
+        if (!ok) {
+            unlinkat(dfd, tmp, 0);
+            rc = seterr("%s/%s: %s", notice_dir, NOTICE_FILE, strerror(e));
+        }
+    }
+    free(text.s);
+    close(dfd);
+    return rc;
+}
+
+/* A pre snapshot worked again: the notice has had its day. */
+static void notice_clear(void)
+{
+    int dfd = open(notice_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0)
+        return;
+    unlinkat(dfd, NOTICE_FILE, 0);
+    close(dfd);
+}
+
+/* Says, everywhere it should be said, that this run made no snapshot. */
+static void report_missed(bool pre, const missed *m)
+{
+    if (!pre) {
+        /* The update is already done; the undo point from before it (or the
+         * notice about that) stands. */
+        fprintf(stderr, "Tachi: no snapshot was made after this update: %s\n", m->reason);
+        return;
+    }
+    fprintf(stderr, "Tachi: no undo point was made before this update: %s The update continues.\n",
+            m->reason);
+    sbuf line = {0};
+    sb_add(&line, "no undo point was made before this update: ");
+    sb_add(&line, m->reason);
+    if (m->detail[0]) {
+        sb_add(&line, " (");
+        sb_add(&line, m->detail);
+        sb_addc(&line, ')');
+    }
+    for (size_t i = 0; i < line.len; i++) /* one line, whatever the detail */
+        if ((unsigned char)line.s[i] < ' ' || line.s[i] == 0x7f)
+            line.s[i] = ' ';
+    notice_log(line.s);
+    free(line.s);
+    if (notice_write(m->reason) < 0)
+        fprintf(stderr, "Tachi: a note about this could not be saved: %s\n", err_msg);
+}
+
+/* ------------------------------------------------------------------------- */
+
+/* After the command line is understood, this always returns 0: whatever is
+ * wrong with the settings or with snapper, the update must go on. */
 static int snap_pac_main(int argc, char **argv)
 {
     if (check_skip()) {
@@ -1985,6 +2180,7 @@ static int snap_pac_main(int argc, char **argv)
     if (done)
         return rc;
 
+    bool pre = strcmp(a.type, "pre") == 0;
     char *parent_cmd = parent_cmdline(getppid());
     slist packages = {0};
     read_packages(STDIN_FILENO, &packages);
@@ -1993,35 +2189,44 @@ static int snap_pac_main(int argc, char **argv)
     slist configs = {0};
     bool chroot = false;
     char *tempdir = NULL;
-    rc = 0;
-    if (ini_read(&cfg, a.ini) < 0 || detect_chroot(&chroot) < 0 ||
-        get_snapper_configs(a.conf, &configs) < 0)
-        rc = fail();
+    missed m = {0};
+    size_t made = 0; /* snapshots taken in this run */
+    bool root_off = false; /* snap-pac.ini switches root's snapshots off */
+    if (ini_read(&cfg, a.ini) < 0)
+        miss(&m, WHY_SETTINGS_UNREADABLE);
+    else if (detect_chroot(&chroot) < 0)
+        miss(&m, WHY_NOT_READY);
+    else if (get_snapper_configs(a.conf, &configs) < 0)
+        miss(&m, WHY_TOOL_SETTINGS);
+    bool stop = m.reason != NULL;
 
-    for (size_t i = 0; i < configs.n && rc == 0; i++) {
+    for (size_t i = 0; i < configs.n && !stop; i++) {
         const char *config = configs.v[i];
         snapdata d;
         if (process_config(&cfg, config, a.type, parent_cmd, &packages, &d) < 0) {
-            rc = fail();
+            miss(&m, WHY_SETTINGS_WRONG);
             break;
         }
         if (!d.snapshot) {
+            root_off |= strcmp(config, "root") == 0;
             snapdata_free(&d);
             continue;
         }
         if (!tempdir && !(tempdir = state_dir())) {
             snapdata_free(&d);
-            rc = fail();
+            miss(&m, WHY_NOT_READY);
             break;
         }
         char *path = prefile_path(tempdir, config);
         char *pre_number = NULL;
-        if (strcmp(a.type, "post") == 0 && prefile_read(path, &pre_number) < 0) {
-            rc = fail();
+        if (!pre && prefile_read(path, &pre_number) < 0) {
+            miss(&m, WHY_NOT_READY);
+            stop = true;
         } else if (d.userdata_unencodable) {
             /* Python can't put a NUL or a lone surrogate in a command. */
             seterr("userdata for %s has a character that can't be passed to snapper", config);
-            rc = fail();
+            miss(&m, WHY_SETTINGS_WRONG);
+            stop = true;
         } else {
             slist cmd = {0};
             build_snapper_argv(&cmd, config, a.type, d.cleanup_algorithm, d.description, chroot,
@@ -2037,12 +2242,19 @@ static int snap_pac_main(int argc, char **argv)
             sb_addc(&line, '\n');
             fputs(line.s, stderr);
             free(line.s);
-            if (!ok)
+            if (ok) {
+                made++;
+            } else {
                 fprintf(stderr, PROG ": snapper failed for %s: %s\n", config, err_msg);
-            if (strcmp(a.type, "pre") == 0) {
+                miss(&m, run_not_found ? WHY_TOOL_MISSING : WHY_TOOL_FAILED);
+            }
+            if (pre) {
                 if (ok) {
+                    /* The snapshot exists, so this is no missed undo point:
+                     * the post hook just takes a single one. */
                     if (prefile_write(path, num) < 0)
-                        rc = fail();
+                        fprintf(stderr, PROG ": the number of snapshot %s could not be kept: %s\n",
+                                num, err_msg);
                 } else {
                     /* No pre number from a failed snapshot, and no stale one
                      * from an earlier run: post then takes a single one. */
@@ -2057,12 +2269,21 @@ static int snap_pac_main(int argc, char **argv)
         snapdata_free(&d);
     }
 
+    if (pre && made == 0 && !m.reason && !root_off && !chroot && root_is_btrfs()) {
+        seterr("%s: no configuration to snapshot", a.conf);
+        miss(&m, WHY_NOT_SET_UP);
+    }
+    if (m.reason)
+        report_missed(pre, &m);
+    else if (pre && made > 0)
+        notice_clear();
+
     free(tempdir);
     sl_free(&configs);
     ini_free(&cfg);
     sl_free(&packages);
     free(parent_cmd);
-    return rc;
+    return 0;
 }
 
 #ifndef TACHI_SNAP_PAC_TEST

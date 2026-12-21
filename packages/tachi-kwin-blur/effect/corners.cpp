@@ -10,7 +10,7 @@
     and are left alone.
 
     It does almost no work while the screen is drawn: a window is only
-    checked once, just before it is next drawn, after it appears, redraws,
+    checked once, just before it is next drawn, after it appears, changes surface,
     or KDE resets its rounding (the frame changed, it was maximised or
     restored). Checking just before drawing means KDE has finished setting
     the window up, so the rounding sticks.
@@ -52,12 +52,13 @@ void TachiCornersEffect::watch(EffectWindow *w)
     // KDE puts the frame's own rounding back when the frame asks for a new
     // one.
     if (Window *window = w->window()) {
-        connect(window, &Window::borderRadiusChanged, this, [this, w]() {
-            mark(w);
-        });
+        const auto changed = [this, w]() { mark(w); };
+        connect(window, &Window::borderRadiusChanged, this, changed);
+        // WindowItemX11 reattaches the surface and resets the radius here.
+        // The Wayland and internal items set it at construction.
+        connect(window, &Window::surfaceChanged, this, changed);
+        connect(window, &Window::windowClassChanged, this, changed);
     }
-    // A new surface also resets it; that always arrives with new content.
-    connect(w, &EffectWindow::windowDamaged, this, &TachiCornersEffect::mark);
     connect(w, &EffectWindow::windowDecorationChanged, this, &TachiCornersEffect::mark);
     mark(w);
 }
@@ -126,9 +127,7 @@ void TachiCornersEffect::apply(EffectWindow *w)
     // The frame set its own rounding since we last looked (a new window, or it
     // was maximised or restored): remember it, then round only if the frame
     // wants round top corners at all. A square frame (a maximised window) is
-    // left as it is, with no redraw: this runs whenever a window's content
-    // changes, and redrawing a full-screen window on every cursor blink or
-    // scroll step costs the whole screen each time.
+    // left as it is, with no redraw.
     m_original.insert(w, current);
     if (!popup && current.topLeft() <= 0 && current.topRight() <= 0) {
         return;

@@ -10,3 +10,8 @@ widgetStyle=Breeze
 
 [plasmarc][Theme]
 name=tachi
+
+# No Plasma splash (its fallback is KDE's logo): tachi-splash shows Tachi's.
+[ksplashrc][KSplash]
+Engine=none
+Theme=None

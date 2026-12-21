@@ -6,7 +6,7 @@
 # [aurora], supplies it.
 
 pkgname=plasma-setup
-pkgver=6.8.1
+pkgver=6.8.4
 _dirver=$(echo $pkgver | cut -d. -f1-3)
 pkgrel=3
 pkgdesc='First-run setup wizard for KDE Plasma that creates the initial user account'
@@ -43,17 +43,15 @@ depends=(glibc
          qt6-svg
          shadow # useradd, usermod, chpasswd
          systemd)
-makedepends=(extra-cmake-modules)
+makedepends=(extra-cmake-modules plasma-workspace)
 backup=(etc/xdg/plasmasetuprc)
-# The release signature is from Bhushan Shah's KDE release key
-# 0AAC775BB6437A8D9AF7A3ACFE0784117FBCE11D (signing subkey
-# B3CB366552540BE06EE9AD9711968C44928CAEFC); the digest pins those bytes.
+# Use the same KDE release archive and digest as Aurora's Plasma Setup.
 source=(https://download.kde.org/stable/plasma/$_dirver/$pkgname-$pkgver.tar.xz
         0001-tmpfiles-keep-the-setup-user-s-files-non-executable.patch
         0002-tachi-look.patch
         tachi-backdrop.jpg
         tachi-setup-colours.conf)
-sha256sums=('58087cecf651dfa4cbb43f96dfa0866cdf36f23fc25c88ab94574a577f90d28c'
+sha256sums=('5184f6f0e7f813832b317801847eff98b7ea1cdcd70654263bd0869a331fda96'
             '226e8b0506beef413abf5d8847adad44123793e097dbc6d0a1c2685c13158ea8'
             '395175bbd739dd927a5f92b2266b8a7c2e13af6994f38cc6490dd8aba3a84041'
             '3cdecb41fcbf0d70afbd6cee8cb6250f9c1bed0aacaec425475db703c8ec694d'
@@ -65,6 +63,18 @@ prepare() {
   patch -d $pkgname-$pkgver -p1 < 0001-tmpfiles-keep-the-setup-user-s-files-non-executable.patch
   # Tachi's look (see the top of this file).
   patch -d $pkgname-$pkgver -p1 < 0002-tachi-look.patch
+  # Tachi: compact time-zone lists. KDE's picker opens each list the full
+  # height of the screen; this copy of it (from the plasma-workspace it runs
+  # with) keeps them about eight rows tall.
+  local tz=/usr/lib/qt6/qml/org/kde/plasma/workspace/timezoneselector/TimezoneSelector.qml
+  local ui=$pkgname-$pkgver/modules/time/contents/ui
+  sed -e 's/delegate: GeoJsonDelegate {/delegate: Workspace.GeoJsonDelegate {/' \
+      -e 's/^\( *\)id: \(region\|location\)ComboBox$/&\n\1popup.height: Math.min(popup.implicitHeight, Kirigami.Units.gridUnit * 14)/' \
+      "$tz" > "$ui/TachiTimezoneSelector.qml"
+  [[ $(grep -c 'popup.height: Math.min' "$ui/TachiTimezoneSelector.qml") == 2 ]]
+  grep -q 'delegate: Workspace.GeoJsonDelegate {' "$ui/TachiTimezoneSelector.qml"
+  sed -i 's/TimeZone\.TimezoneSelector {/TachiTimezoneSelector {/' "$ui/main.qml"
+  grep -q 'TachiTimezoneSelector {' "$ui/main.qml"
 }
 
 build() {

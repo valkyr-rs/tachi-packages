@@ -1,0 +1,152 @@
+# Aurora's 6.8.4.aurora1-6 with Tachi's allocator limit (0004-bound-allocator-
+# arenas.patch, applied last). Built against libdisplay-info 0.4; the
+# dependency names that release (each 0.x has its own soname, and Arch's package
+# doesn't declare it), so pacman refuses a mismatched library instead of leaving
+# a desktop that can't start.
+# Maintainer: Felix Yan <felixonmars@archlinux.org>
+# Maintainer: Antonio Rojas <arojas@archlinux.org>
+# Contributor: Andrea Scarpino <andrea@archlinux.org>
+
+pkgname=kwin-aurora
+_pkgname=kwin
+_tag=6.8.4
+pkgver=6.8.4.aurora1
+_dirver=$(echo $_tag | cut -d. -f1-3)
+pkgrel=6.1
+pkgdesc='An easy to use, but flexible, Wayland compositor, with an ambient white point'
+arch=(aarch64)
+url='https://kde.org/plasma-desktop/'
+license=(LGPL-2.0-or-later)
+depends=(
+  aurorae
+  breeze
+  glibc
+  iio-sensor-proxy
+  plasma-activities
+  kauth
+  kcmutils
+  kcolorscheme
+  kconfig
+  kcoreaddons
+  kcrash
+  kdbusaddons
+  kdeclarative
+  kdecoration
+  kglobalaccel
+  kglobalacceld
+  kguiaddons
+  ki18n
+  kidletime
+  kirigami
+  kitemmodels
+  knewstuff
+  knighttime
+  knotifications
+  kpackage
+  kquickcharts
+  krunner
+  kscreenlocker
+  kservice
+  ksvg
+  kwayland
+  kwidgetsaddons
+  kwindowsystem
+  kxmlgui
+  lcms2
+  libcanberra
+  'libdisplay-info>=0.4'
+  'libdisplay-info<0.5'
+  libdrm
+  libei
+  libepoxy
+  libevdev
+  libgcc
+  libinput
+  libpipewire
+  libqaccessibilityclient-qt6
+  libstdc++
+  libxcb
+  libxcvt
+  libxkbcommon
+  mesa
+  milou
+  pipewire-session-manager
+  libplasma
+  qt6-5compat
+  qt6-base
+  qt6-declarative
+  qt6-svg
+  qt6-tools
+  systemd-libs
+  vulkan-icd-loader
+  wayland
+  xcb-util-keysyms
+  xcb-util-wm
+)
+makedepends=(
+  extra-cmake-modules
+  kdoctools
+  krunner
+  plasma-wayland-protocols
+  python
+  vulkan-headers
+  wayland-protocols
+  xorg-xwayland
+)
+optdepends=(
+  'plasma-keyboard: virtual keyboard'
+)
+groups=(
+  plasma
+)
+provides=("kwin=$_tag")
+conflicts=(kwin)
+replaces=(kwin)
+source=(
+  https://download.kde.org/stable/plasma/$_dirver/$_pkgname-$_tag.tar.xz
+  610e4f3b0fa4c97838f28c981321e8ec2068aef2.patch
+  0001-nightlight-ambient-white-point.patch
+  0002-overview-mission-control-key.patch
+  0003-scene-stop-repeating-frame-callback-times.patch
+  0004-kwin-drm-adaptive-async-commit-safety-margin.patch
+  0005-output-viewport.patch
+  0006-output-boundary.patch
+  0007-map-xf86info.patch
+  0008-drm-bound-presentation-repair.patch
+  0004-bound-allocator-arenas.patch
+)
+sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
+            '82e522e47e8eb316a6a4c75c602c32226687678d21267889bf6066900022c8f2'
+            'a85c1919226961b04572360eb313c71d3fc1658947d0b9edb0f22891113b2f36'
+            '178aea45ccda1afad5b4ddd1b2de0eb9d7744f82f920c7b8022942e77ad8fe96'
+            'c67b8bddc65f37088406578c516041be4f289fd016bbbd8fb8a96706e9ba0cec'
+            '3d280af5f5cc48a940be0a7788382ff4aa48853838db42dd6a82273c28a5f53f'
+            '535375c4b3bb7cefcac4698fe2329cb21bea87ee51be32d663bc24241853d644'
+            '8c7551b917b6b76162251b267a6207da28a5fa2c03999a07b6934eabd64e8422'
+            '4e6bd45a87b1e155d9be5ff414269140cc3f59a14caadd907e0cc2ba7eefb7c7'
+            '3662d3a8d4bf2191e7071c81d5c94fb9567dbda8e2f6fef40f123e78e0589d0f'
+            '8fba524eb64d9698b0eaf63c7a9caae95b4d216b1ad9179484827313ae5ca7b2')
+prepare() {
+  cd $_pkgname-$_tag
+  patch -Np1 -i ../610e4f3b0fa4c97838f28c981321e8ec2068aef2.patch
+  patch -Np1 -i ../0001-nightlight-ambient-white-point.patch
+  patch -Np1 -i ../0002-overview-mission-control-key.patch
+  patch -Np1 -i ../0003-scene-stop-repeating-frame-callback-times.patch
+  patch -Np1 -i ../0004-kwin-drm-adaptive-async-commit-safety-margin.patch
+  patch -Np1 -F0 -i ../0005-output-viewport.patch
+  patch -Np1 -F0 -i ../0006-output-boundary.patch
+  patch -Np1 -F0 -i ../0007-map-xf86info.patch
+  patch -Np1 -F0 -i ../0008-drm-bound-presentation-repair.patch
+  patch -Np1 -i ../0004-bound-allocator-arenas.patch
+}
+
+build() {
+  cmake -B build  -S $_pkgname-$_tag \
+    -DKDE_INSTALL_LIBEXECDIR=lib \
+    -DBUILD_TESTING=OFF
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

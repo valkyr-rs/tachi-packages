@@ -1,0 +1,57 @@
+From: shaxhub <69091780+shaxhub@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 20:06:00 +0200
+Subject: [PATCH] scene: stop repeating wl_surface.frame callback timestamps
+
+WorkspaceScene::frame() sends renderLoop()->lastPresentationTimestamp() as the
+wl_surface.frame callback timestamp. On atomic DRM, KWin allows up to two
+pending frames in VSync mode, so frame N+1 can be composited before frame N's
+page flip completes. Because lastPresentationTimestamp() has not updated yet,
+KWin emits the same millisecond timestamp twice in a row (dt == 0).
+
+Wayland clients that deduplicate frame callback timestamps (such as Firefox's
+WaylandVsyncSource, which returns early when mLastTime == aTime) drop duplicate
+callbacks, turning triple-buffered or missed-vblank periods into 30 FPS
+stuttering.
+
+Use std::max(renderLoop->lastPresentationTimestamp(),
+delegate->nextPresentationTimestamp() - refreshDuration), reading
+frame->refreshDuration() with a fallback to renderLoop->refreshRate().
+While frames go out every refresh without a pending flip, this equals the old
+timestamp exactly; while a flip is pending, it advances by one refresh interval
+instead of repeating; after idle or in VRR/tearing modes (where KWin allows
+only one pending frame), the reported timestamp can be fresher than
+lastPresentationTimestamp() and never goes backwards.
+
+Signed-off-by: shaxhub <69091780+shaxhub@users.noreply.github.com>
+---
+ src/scene/workspacescene.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/scene/workspacescene.cpp b/src/scene/workspacescene.cpp
+index 868edeb..c47da8e 100644
+--- a/src/scene/workspacescene.cpp
++++ b/src/scene/workspacescene.cpp
+@@ -59,6 +59,7 @@
+ #include "core/output.h"
+ #include "core/outputlayer.h"
+ #include "core/pixelgrid.h"
++#include "core/renderbackend.h"
+ #include "core/renderdevice.h"
+ #include "core/renderloop.h"
+ #include "core/renderviewport.h"
+@@ -519,7 +520,12 @@ double WorkspaceScene::desiredHdrHeadroom() const
+ void WorkspaceScene::frame(SceneView *delegate, OutputFrame *frame)
+ {
+     LogicalOutput *logicalOutput = delegate->logicalOutput();
+-    const auto frameTime = std::chrono::duration_cast<std::chrono::milliseconds>(logicalOutput->backendOutput()->renderLoop()->lastPresentationTimestamp());
++    RenderLoop *renderLoop = logicalOutput->backendOutput()->renderLoop();
++    const auto refreshDuration = frame ? frame->refreshDuration()
++                                       : std::chrono::nanoseconds(1'000'000'000'000ull / std::max(renderLoop->refreshRate(), 1));
++    const auto frameTimestamp = std::max(renderLoop->lastPresentationTimestamp(),
++                                         delegate->nextPresentationTimestamp() - refreshDuration);
++    const auto frameTime = std::chrono::duration_cast<std::chrono::milliseconds>(frameTimestamp);
+     m_containerItem->framePainted(delegate, logicalOutput, frame, frameTime);
+     if (m_overlayItem) {
+         m_overlayItem->framePainted(delegate, logicalOutput, frame, frameTime);
+-- 
+2.54.0

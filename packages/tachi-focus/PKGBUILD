@@ -1,0 +1,45 @@
+# Tachi Focus: macOS-style app priorities. The app you're using gets the
+# fast cores and keeps its memory; apps minimised or on another desktop
+# step back to the efficiency cores at a lower priority, without being
+# frozen. A KWin effect says which app is where; tachi-focusd (C) sets it.
+pkgname=tachi-focus
+pkgver=1
+pkgrel=6
+pkgdesc='App priorities that follow your windows: the app in front gets the fast cores'
+arch=('aarch64')
+license=('MIT' 'GPL-2.0-or-later')
+url='https://github.com/valkyr-rs/tachi-packages'
+# The effect is built against kwin-aurora and needs that exact release, as
+# tachi-kwin-blur does (KWin skips an effect built for another release).
+depends=('kwin-aurora' 'systemd-libs' 'libcap')
+makedepends=('kwin-aurora' 'cmake' 'extra-cmake-modules' 'ninja' 'vulkan-headers')
+install=tachi-focus.install
+
+prepare() {
+  rm -rf tree
+  mkdir -p tree
+  cp -r "$startdir/CMakeLists.txt" "$startdir/effect" "$startdir/daemon" "$startdir/system" tree/
+}
+
+build() {
+  local f
+  for f in CFLAGS CXXFLAGS; do
+    export "$f=$(sed -E 's/-m(arch|tune|cpu)=[^ ]*//g' <<< "${!f}") -mcpu=apple-m1"
+  done
+  cmake -S tree -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  cc -std=c17 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined -I tree/daemon \
+    tree/daemon/focus-core.c tree/daemon/focus-test.c -o focus-test
+  rm -rf fake
+  ./focus-test "$srcdir/fake"
+}
+
+package() {
+  local kwin
+  kwin=$(pacman -Q kwin-aurora | cut -d' ' -f2)
+  depends=("kwin-aurora=$kwin" 'systemd-libs' 'libcap')
+  DESTDIR="$pkgdir" cmake --install build
+}

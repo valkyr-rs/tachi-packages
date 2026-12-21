@@ -1,0 +1,54 @@
+# Tachi's build of KDE's Share menu (Purpose), without online accounts.
+# Arch's build signs in to online accounts for its YouTube and Nextcloud
+# upload plugins, which pulls in KDE's account sign-in and a whole Chromium
+# web engine (qt6-webengine, about 270 MB) used for nothing else on Tachi.
+# Built without it, the Share menu keeps every other way to share (email,
+# Bluetooth, apps, copy link, QR code...); only those two plugins go.
+# Same name as Arch's package, so Tachi's repository (listed first) supplies
+# it; keep pkgver in step with Arch's KDE Frameworks (6.x) when they update.
+# Arch's PKGBUILD by Antonio Rojas.
+pkgname=purpose
+pkgver=6.33.0
+pkgrel=1.1
+pkgdesc='KDE Share menu framework, built without online accounts (Tachi)'
+arch=('aarch64')
+url='https://develop.kde.org/products/frameworks/'
+license=('LGPL-2.0-only' 'LGPL-3.0-only')
+depends=(glibc
+         hicolor-icon-theme
+         kcmutils
+         kconfig
+         kcoreaddons
+         ki18n
+         kio
+         kirigami
+         kitemmodels
+         knotifications
+         kservice
+         libstdc++
+         qt6-base
+         qt6-declarative)
+makedepends=(extra-cmake-modules
+             intltool
+             prison
+             qt6-tools)
+optdepends=('bluedevil: sharing via Bluetooth'
+            'kdeconnect: sharing to smartphone via KDE Connect'
+            'prison: QR code plugin'
+            'telegram-desktop: sharing via Telegram')
+conflicts=('purpose5<5.114.0-2')
+groups=(kf6)
+source=("https://download.kde.org/stable/frameworks/${pkgver%.*}/$pkgname-$pkgver.tar.xz")
+sha256sums=('f43b68c81cc788fc660d0722f0027ab6ae5b1f67068477730dcfc3ebb108aa51')
+
+build() {
+  cmake -B build -S $pkgname-$pkgver \
+    -DCMAKE_INSTALL_LIBEXECDIR=lib \
+    -DBUILD_TESTING=OFF \
+    -DCMAKE_DISABLE_FIND_PACKAGE_KAccounts6=ON
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

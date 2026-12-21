@@ -1,0 +1,18 @@
+# Tachi Focus: the app you're using gets the fast cores and keeps its
+# memory; apps on other desktops or minimised step back. KWin's Tachi Focus
+# effect tells it which app is where.
+[Unit]
+Description=Tachi Focus: app priorities that follow your windows
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/lib/tachi/tachi-focusd
+Restart=on-failure
+RestartSec=2
+# With the desktop's own processes, not among the apps it manages.
+Slice=session.slice
+MemoryHigh=16M
+
+[Install]
+WantedBy=graphical-session.target

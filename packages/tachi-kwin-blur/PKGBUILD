@@ -4,11 +4,11 @@
 # while an app has focus).
 pkgname=tachi-kwin-blur
 pkgver=1
-pkgrel=8
+pkgrel=13
 pkgdesc="Tachi's window effects: see-through blur, rounded corners, wallpaper focus blur"
 arch=('aarch64')
 license=('GPL-2.0-or-later')
-url='https://example.invalid/tachi'
+url='https://github.com/valkyr-rs/tachi-packages'
 # Built against kwin-aurora, the KWin on Tachi images. KWin loads an effect
 # only if it was built for the same KWin release; one built for another
 # KWin is skipped without a word, and the glass and corners just vanish.

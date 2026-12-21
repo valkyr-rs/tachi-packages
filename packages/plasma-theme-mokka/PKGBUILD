@@ -1,0 +1,33 @@
+# Mokka: Garuda Linux's Plasma style (pop-ups, menus, tooltips), by FGD for
+# Garuda Linux, based on Utterly-Round. CC BY-SA 4.0: free to share and
+# adapt with credit, and changes shared under the same licence.
+# From Garuda's garuda-mokka settings, as of commit 4986d764:
+# https://gitlab.com/garuda-linux/themes-and-settings/settings/garuda-mokka
+# Tachi's own Plasma style falls back to it for everything Tachi doesn't
+# draw itself (Tachi keeps its own top bar and dock).
+pkgname=plasma-theme-mokka
+pkgver=2.0.10
+pkgrel=1
+pkgdesc="Garuda Linux's Mokka Plasma style, by FGD"
+arch=('any')
+license=('CC-BY-SA-4.0')
+url='https://gitlab.com/garuda-linux/themes-and-settings/settings/garuda-mokka'
+depends=('plasma-workspace')
+source=('garuda-mokka-plasma-style.tar.gz')
+sha256sums=('5ea8e8c835f10cdde97ecf62e902c67127b4793e2eb61adc5f6d4a94325ff33c')
+
+package() {
+  local from="garuda-mokka-4986d764d3c887aa98b89f385790277f73516798-4986d764d3c887aa98b89f385790277f73516798-usr-share-plasma-desktoptheme-Mokka/usr/share/plasma/desktoptheme/Mokka"
+  local to="$pkgdir/usr/share/plasma/desktoptheme/Mokka"
+  install -d "$to"
+  cp -a "$from"/. "$to"/
+  # Left-over backups and copies in the original, not used by Plasma.
+  rm -f "$to/widgets/button.svgzORI" "$to/widgets/tasks.svgzBKP" "$to/widgets/tasks.svgzORI" \
+    "$to/widgets/translucentbackground copy.svgz"
+  # The licence, with credit, where Arch keeps licences.
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  mv "$to/LICENSE/CC BY-SA 4.0 EN.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
+  rmdir "$to/LICENSE"
+  printf '%s\n' "Mokka Plasma style by FGD for Garuda Linux, based on Utterly-Round." \
+    "Source: $url (commit 4986d764)" > "$pkgdir/usr/share/licenses/$pkgname/CREDITS"
+}

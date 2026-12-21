@@ -1,15 +1,13 @@
+# Started by decky-loader.path when Steam opens; ends when Steam closes.
 [Unit]
 Description=Decky Loader (Steam plugins)
 After=network.target
 
 [Service]
 Type=simple
+# Root only to find the user and switch to them; Decky itself runs as
+# that user (see decky-loader-start).
 User=root
-Restart=always
-RestartSec=5
-KillMode=process
+Restart=no
 TimeoutStopSec=15
 ExecStart=/usr/lib/decky-loader/decky-loader-start
-
-[Install]
-WantedBy=multi-user.target

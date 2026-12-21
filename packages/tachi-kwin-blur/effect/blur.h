@@ -9,7 +9,6 @@
 #include <effect/effect.h>
 #include <opengl/glvertexbuffer.h>
 
-#include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
 #include <QStringList>
@@ -53,18 +52,19 @@ private:
     };
 
     void track(EffectWindow *w);
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void watch(EffectWindow *w);
     void behindChanged(EffectWindow *source);
+    void invalidateCopies();
     void allChanged();
     bool mustRetake(EffectWindow *w) const;
     QRectF blurArea(EffectWindow *w) const;
 
     QSet<EffectWindow *> m_windows;
+    QHash<EffectWindow *, qsizetype> m_stackPositions;
     QStringList m_apps; // matched against the window's app id
     std::unique_ptr<GLShader> m_shader;
     QHash<EffectWindow *, std::shared_ptr<Copy>> m_copies;
-    QElapsedTimer m_clock;
-    qint64 m_retakeUntil = 0; // retake every frame until then (fades)
     std::vector<GLVertex2D> m_vertices;
 
     // Tunables, from kwinrc [Effect-tachiblur].

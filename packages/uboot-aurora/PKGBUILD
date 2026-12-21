@@ -1,0 +1,53 @@
+# Tachi: Aurora's recipe (alarm-aurora packages/uboot-aurora) built from the
+# newest commit of its source; scripts/sync-aurora-sources.py keeps it there.
+pkgname=uboot-aurora
+pkgver=2026.07.aurora15
+pkgrel=17.202612202013
+pkgdesc='Aurora common Apple Silicon U-Boot with Neo MTP handoff'
+arch=('aarch64')
+groups=('aurora-platform-apple-silicon')
+url='https://github.com/aurora-silicon/u-boot'
+license=('GPL-2.0-or-later')
+_commit=790e2e5720fbb38bd34488f6a1a9db5b04f54723
+provides=("uboot-asahi=$pkgver")
+conflicts=('uboot-asahi' 'uboot-asahi-j700')
+replaces=('uboot-asahi-j700')
+makedepends=('git' 'bc' 'dtc' 'python' 'python-pyelftools' 'swig' 'openssl')
+options=('!strip' '!debug')
+source=("u-boot::git+$url.git#commit=$_commit")
+sha256sums=('SKIP')
+prepare() {
+  cd u-boot
+  # update-aura orders U-Boot images by source, never by build time: put the
+  # source commit's UTC commit time and the commit in the version (.scmversion
+  # replaces the -g<commit> U-Boot would add), and build at that time.
+  [[ $(git rev-parse HEAD) == "$_commit" ]]
+  printf -- '-aurora-src.%s-g%.12s\n' \
+    "$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S)" "$_commit" > .scmversion
+}
+build() {
+  cd u-boot
+  local SOURCE_DATE_EPOCH
+  SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+  export SOURCE_DATE_EPOCH
+  # OpenSSL 4 removed the ENGINE API that the host image tools (mkimage,
+  # dumpimage, fit_info) still call. Its headers keep stubs for that code
+  # behind OPENSSL_ENGINE_STUBS: an engine is never found, PEM keys work.
+  # Patching the checkout instead would mark the version -dirty.
+  local _make=(make O=build-aurora CROSS_COMPILE="${CROSS_COMPILE:-}" PYTHON3=/usr/bin/python3
+               HOSTCFLAGS=-DOPENSSL_ENGINE_STUBS)
+  "${_make[@]}" apple_m1_defconfig
+  "${_make[@]}" -j"${OMARCHY_BUILD_JOBS:-10}"
+}
+package() {
+  # A new U-Boot reaches Stage 2 through the updater's aura-try trial.
+  # Linux must retain the live MTP mappings on DART v2.4 (linux#6264).
+  depends=('aurora-stage2-trial' 'linux-aurora>=7.3.0.aurora1-71')
+  install -Dm644 u-boot/build-aurora/u-boot-nodtb.bin "$pkgdir/usr/lib/aurora-boot/u-boot-nodtb.bin"
+  # LEGACY-ASAHI(2027-02-28): keep legacy payload paths while updaters migrate.
+  install -d "$pkgdir/usr/lib/asahi-boot" "$pkgdir/usr/lib/asahi-boot-j700"
+  ln -s ../aurora-boot/u-boot-nodtb.bin "$pkgdir/usr/lib/asahi-boot/u-boot-nodtb.bin"
+  ln -s ../aurora-boot/u-boot-nodtb.bin "$pkgdir/usr/lib/asahi-boot-j700/u-boot-nodtb.bin"
+  install -Dm644 u-boot/Licenses/gpl-2.0.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # DTBs come from linux-aurora; generated u-boot.dtb is the default J274 tree.
+}

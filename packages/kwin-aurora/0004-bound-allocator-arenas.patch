@@ -1,0 +1,18 @@
+KWin runs with CAP_SYS_NICE, so the desktop's GLIBC_TUNABLES cannot
+set its arena limit. Apply the same two-arena limit where the compositor
+already configures malloc. Keep the existing trim threshold.
+
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -207,6 +207,11 @@
+ 
+ void Application::setupMalloc()
+ {
++#ifdef M_ARENA_MAX
++    // Bound per-thread heap fragmentation in the compositor, including
++    // sessions where the loader ignores GLIBC_TUNABLES.
++    mallopt(M_ARENA_MAX, 2);
++#endif
+ #ifdef M_TRIM_THRESHOLD
+     // Prevent fragmentation of the heap by malloc (glibc).
+     //

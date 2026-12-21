@@ -55,7 +55,6 @@ private:
 
     void track(EffectWindow *w);
     void updateTarget();
-    bool wantsBlur() const;
     bool remake(Copy &copy, const RenderTarget &renderTarget, const RenderViewport &viewport, const QRectF &box);
     void repaintDesktops();
 
@@ -64,6 +63,7 @@ private:
     std::unique_ptr<GLShader> m_drawShader;
     std::vector<GLVertex2D> m_vertices;
     QElapsedTimer m_clock;
+    bool m_needWallpaper = false; // decided once per screen before visiting its windows
 
     double m_level = 0.0; // 0 sharp, 1 fully blurred
     double m_target = 0.0;

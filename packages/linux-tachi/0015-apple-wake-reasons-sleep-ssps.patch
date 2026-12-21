@@ -1,0 +1,170 @@
+mfd: macsmc / usb: tipd, dts: ADT wake reasons and USB-PD sleep states
+
+Tachi's previous kernel had these device tree entries from Aurora's
+release branch; main does not carry them. They tell the kernel which
+events woke the M1 Pro and M1 Max MacBook Pros, the 14-inch M3 Pro and
+the MacBook Neo, and tell the USB-C port controllers of the 14-inch M3
+Pro and the M2 MacBook Airs (MagSafe) that the Mac sleeps.
+
+From: aurora-silicon/linux 5bf2cb1ae (rtb-1, #6805)
+
+Base: aurora-silicon/linux 5d87fa79150ac61d161df0f5e2408d04d9a296c8
+
+diff --git a/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi b/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi
+index 6d7acf40664d0..183ec8c182093 100644
+--- a/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi
++++ b/arch/arm64/boot/dts/apple/t600x-j314-j316.dtsi
+@@ -1485,6 +1485,14 @@
+ 	apple,platform-id = <3>;
+ };
+ 
++/* The SMC PMU's event names (J314s/J316s/J314c/J316c ADTs, smc-pmu event_name-bitN). */
++&smc {
++	apple,wake-reasons = <0 8 9 10 11 12 14 40 41 42 43 44 45 48>;
++	apple,wake-reason-names = "pwrbtn", "lid", "charger", "codec", "wifibt",
++				  "trackpadkeyboard", "sdconn", "acattach", "acdetach",
++				  "USB-C_plug", "USB2_plug", "USB2_wake", "aupo", "rtc";
++};
++
+ &pmp_report_isp_sys {
+ 	status = "okay";
+ };
+diff --git a/arch/arm64/boot/dts/apple/t6030-j514s.dts b/arch/arm64/boot/dts/apple/t6030-j514s.dts
+index 38c6dec3110b3..35c12ec69b68b 100644
+--- a/arch/arm64/boot/dts/apple/t6030-j514s.dts
++++ b/arch/arm64/boot/dts/apple/t6030-j514s.dts
+@@ -120,4 +120,28 @@
+ 	firmware-name = "apple/mesacal-j514s.bin";
+ };
+ 
++/* The SMC PMU's event names (J514s ADT, smc-pmu event_name-bitN). */
++&smc {
++	apple,wake-reasons = <0 8 9 10 11 12 13 40 41 42 43 44 45 48>;
++	apple,wake-reason-names = "pwrbtn", "lid", "sdconn", "codec", "charger",
++				  "trackpadkeyboard", "wifibt", "acattach", "acdetach",
++				  "USB-C_plug", "USB2_plug", "USB2_wake", "aupo", "rtc";
++};
++
++&hpm0 {
++	apple,sleep-ssps;
++};
++
++&hpm1 {
++	apple,sleep-ssps;
++};
++
++&hpm2 {
++	apple,sleep-ssps;
++};
++
++&hpm5 {
++	apple,sleep-ssps;
++};
++
+ #include "macbook-pro-14-lcd-camera-cutout.dtsi"
+diff --git a/arch/arm64/boot/dts/apple/t8112-j413.dts b/arch/arm64/boot/dts/apple/t8112-j413.dts
+index 299086bd39b0c..5924f44de3f5d 100644
+--- a/arch/arm64/boot/dts/apple/t8112-j413.dts
++++ b/arch/arm64/boot/dts/apple/t8112-j413.dts
+@@ -112,6 +112,7 @@
+ 		interrupt-parent = <&pinctrl_ap>;
+ 		interrupts = <8 IRQ_TYPE_LEVEL_LOW>;
+ 		interrupt-names = "irq";
++		apple,sleep-ssps;
+ 	};
+ };
+ 
+diff --git a/arch/arm64/boot/dts/apple/t8112-j415.dts b/arch/arm64/boot/dts/apple/t8112-j415.dts
+index 129d635c912fd..d5646f601a72e 100644
+--- a/arch/arm64/boot/dts/apple/t8112-j415.dts
++++ b/arch/arm64/boot/dts/apple/t8112-j415.dts
+@@ -109,6 +109,7 @@
+ 		interrupt-parent = <&pinctrl_ap>;
+ 		interrupts = <8 IRQ_TYPE_LEVEL_LOW>;
+ 		interrupt-names = "irq";
++		apple,sleep-ssps;
+ 	};
+ };
+ 
+diff --git a/arch/arm64/boot/dts/apple/t8140-j700.dts b/arch/arm64/boot/dts/apple/t8140-j700.dts
+index c1a3a62810b53..17eeb16113736 100644
+--- a/arch/arm64/boot/dts/apple/t8140-j700.dts
++++ b/arch/arm64/boot/dts/apple/t8140-j700.dts
+@@ -790,7 +790,12 @@
+ 	status = "okay";
+ };
+ 
++/* The SMC PMU's event names (J700 ADT, smc-pmu event_name-bitN). */
+ &smc {
++	apple,wake-reasons = <0 9 10 16 18 23 40 41 42 43 44 45 48>;
++	apple,wake-reason-names = "pwrbtn", "ipd_touch", "lid", "ipd_kbd", "charger",
++				  "wifibt", "acattach", "acdetach", "USB-C_plug",
++				  "USB2_plug", "USB2_wake", "aupo", "rtc";
+ 	status = "okay";
+ };
+ 
+diff --git a/drivers/mfd/macsmc.c b/drivers/mfd/macsmc.c
+index 48509ac6f59d9..000db8ab54738 100644
+--- a/drivers/mfd/macsmc.c
++++ b/drivers/mfd/macsmc.c
+@@ -856,6 +856,8 @@ static int apple_smc_probe(struct platform_device *pdev)
+ 	smc->wake_reasons = apple_smc_dt_wake_reasons(dev);
+ 	smc->wake_reasons_described = !!smc->wake_reasons;
+ 	if (!smc->wake_reasons) {
++		dev_warn_once(dev,
++			      "DT missing apple,wake-reasons; using legacy fallback wake table\n");
+ 		if (of_device_is_compatible(dev->of_node, "apple,t6000-smc"))
+ 			smc->wake_reasons = apple_smc_t6000_wake_reasons;
+ 		else if (of_device_is_compatible(dev->of_node, "apple,t8132-smc"))
+diff --git a/drivers/usb/typec/tipd/core.c b/drivers/usb/typec/tipd/core.c
+index 5900c7b5c721d..ef07e50b622d6 100644
+--- a/drivers/usb/typec/tipd/core.c
++++ b/drivers/usb/typec/tipd/core.c
+@@ -2338,25 +2338,29 @@ static int cd321x_prepare(struct tps6598x *tps)
+ 	cancel_delayed_work_sync(&cd321x->rearm_work);
+ 
+ 	/* As macOS does a second or so before the commit, measured on the same controller. */
+-	if ((pm_suspend_via_firmware() || pm_suspend_target_state == PM_SUSPEND_TO_IDLE) &&
+-	    device_property_read_bool(tps->dev, "apple,sleep-ssps")) {
+-		ktime_t start = ktime_get();
++	if (pm_suspend_via_firmware() || pm_suspend_target_state == PM_SUSPEND_TO_IDLE) {
++		if (!device_property_read_bool(tps->dev, "apple,sleep-ssps")) {
++			dev_warn_once(tps->dev,
++				      "DT missing apple,sleep-ssps; skipping PD S3 power-state switch\n");
++		} else {
++			ktime_t start = ktime_get();
+ 
+-		guard(mutex)(&tps->lock);
+-		ret = tps->data->switch_power_state(tps, TPS_SYSTEM_POWER_STATE_S3);
+-		if (!ret)
+-			cd321x->ssps_s3_sent = true;
+-		/* Without the rules: the lines and their levels as they were */
+-		if (!tipd_sleep_ssps_rules(tps) && ret)
+-			dev_warn(tps->dev, "didn't take system power state S3: %d\n", ret);
+-		else if (!tipd_sleep_ssps_rules(tps))
+-			dev_dbg(tps->dev, "system power state S3\n");
+-		else if (ret)
+-			dev_warn(tps->dev, "didn't take system power state S3: %d after %lld ms: sleep refused\n",
+-				 ret, ktime_ms_delta(ktime_get(), start));
+-		else
+-			dev_info(tps->dev, "system power state S3 in %lld ms\n",
+-				 ktime_ms_delta(ktime_get(), start));
++			guard(mutex)(&tps->lock);
++			ret = tps->data->switch_power_state(tps, TPS_SYSTEM_POWER_STATE_S3);
++			if (!ret)
++				cd321x->ssps_s3_sent = true;
++			/* Without the rules: the lines and their levels as they were */
++			if (!tipd_sleep_ssps_rules(tps) && ret)
++				dev_warn(tps->dev, "didn't take system power state S3: %d\n", ret);
++			else if (!tipd_sleep_ssps_rules(tps))
++				dev_dbg(tps->dev, "system power state S3\n");
++			else if (ret)
++				dev_warn(tps->dev, "didn't take system power state S3: %d after %lld ms: sleep refused\n",
++					 ret, ktime_ms_delta(ktime_get(), start));
++			else
++				dev_info(tps->dev, "system power state S3 in %lld ms\n",
++					 ktime_ms_delta(ktime_get(), start));
++		}
+ 	}
+ 	/*
+ 	 * A port controller that did not take S3 refuses the sleep. The one sleep entered after

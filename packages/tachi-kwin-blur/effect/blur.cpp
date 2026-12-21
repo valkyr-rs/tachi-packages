@@ -14,6 +14,7 @@
     SPDX-License-Identifier: GPL-2.0-or-later
 */
 #include "blur.h"
+#include "focusstate.h"
 
 #include <core/rendertarget.h>
 #include <core/renderviewport.h>
@@ -28,6 +29,7 @@
 #include <KConfigGroup>
 #include <KSharedConfig>
 
+#include <QEvent>
 #include <QMatrix4x4>
 #include <QVector2D>
 
@@ -95,8 +97,8 @@ void main()
 
 TachiBlurEffect::TachiBlurEffect()
 {
-    m_clock.start();
     reconfigure(ReconfigureAll);
+    effects->installEventFilter(this);
     connect(effects, &EffectsHandler::windowAdded, this, [this](EffectWindow *w) {
         watch(w);
         allChanged();
@@ -107,11 +109,17 @@ TachiBlurEffect::TachiBlurEffect()
         allChanged();
     });
     connect(effects, &EffectsHandler::stackingOrderChanged, this, &TachiBlurEffect::allChanged);
-    connect(effects, &EffectsHandler::desktopChanged, this, &TachiBlurEffect::allChanged);
-    // Focus changes start short fades on the desktop (Tachi Focus Blur):
-    // take a fresh copy every frame for a moment.
-    connect(effects, &EffectsHandler::windowActivated, this, [this]() {
-        m_retakeUntil = m_clock.elapsed() + 400;
+    connect(effects, &EffectsHandler::desktopChanged, this, [this]() {
+        // A desktop switch invalidates every backdrop. Keep allocations
+        // only for windows that can still use them on the new desktop.
+        for (auto it = m_copies.begin(); it != m_copies.end();) {
+            if (!it.key()->isVisible()) {
+                it = m_copies.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        allChanged();
     });
     const auto windows = effects->stackingOrder();
     for (EffectWindow *w : windows) {
@@ -119,11 +127,24 @@ TachiBlurEffect::TachiBlurEffect()
     }
 }
 
+bool TachiBlurEffect::eventFilter(QObject *watched, QEvent *event)
+{
+    // Focus blur runs before window blur in prePaintScreen. Qt delivers
+    // this notification synchronously, including the last frame of a fade.
+    if (watched == effects && event->type() == QEvent::DynamicPropertyChange
+        && static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName() == wallpaperLevelProperty) {
+        invalidateCopies();
+    }
+    return Effect::eventFilter(watched, event);
+}
+
 void TachiBlurEffect::watch(EffectWindow *w)
 {
     track(w);
     connect(w, &EffectWindow::windowDamaged, this, &TachiBlurEffect::behindChanged);
-    connect(w, &EffectWindow::windowFrameGeometryChanged, this, &TachiBlurEffect::allChanged);
+    // Dragging a window changes the backdrop, but it need not reorder
+    // windows. KWin reports stacking changes separately.
+    connect(w, &EffectWindow::windowFrameGeometryChanged, this, &TachiBlurEffect::invalidateCopies);
     // A minimised or hidden window draws nothing, so its copy of what is
     // behind it is freed (a few MB of graphics memory each); it is taken
     // again when the window comes back.
@@ -135,10 +156,21 @@ void TachiBlurEffect::watch(EffectWindow *w)
     };
     connect(w, &EffectWindow::windowHiddenChanged, this, shownChanged);
     connect(w, &EffectWindow::minimizedChanged, this, shownChanged);
-    connect(w, &EffectWindow::windowOpacityChanged, this, &TachiBlurEffect::allChanged);
+    connect(w, &EffectWindow::windowOpacityChanged, this, [this, w]() {
+        if (w->opacity() >= 1.0) {
+            m_copies.remove(w);
+        }
+        invalidateCopies();
+    });
 }
 
 void TachiBlurEffect::allChanged()
+{
+    m_stackPositions.clear();
+    invalidateCopies();
+}
+
+void TachiBlurEffect::invalidateCopies()
 {
     for (const auto &copy : std::as_const(m_copies)) {
         copy->stale = true;
@@ -151,15 +183,21 @@ void TachiBlurEffect::behindChanged(EffectWindow *source)
     if (m_copies.isEmpty()) {
         return;
     }
-    const auto order = effects->stackingOrder();
-    const qsizetype below = order.indexOf(source);
     const QRectF changed = source->expandedGeometry();
     for (auto it = m_copies.begin(); it != m_copies.end(); ++it) {
         EffectWindow *w = it.key();
-        if (w == source || (*it)->stale) {
+        if (w == source || (*it)->stale || !changed.intersects(blurArea(w).adjusted(-m_reach, -m_reach, m_reach, m_reach))) {
             continue;
         }
-        if (order.indexOf(w) > below && changed.intersects(blurArea(w).adjusted(-m_reach, -m_reach, m_reach, m_reach))) {
+        // Query KWin once per stacking change, only for overlapping damage.
+        if (m_stackPositions.isEmpty()) {
+            const auto order = effects->stackingOrder();
+            m_stackPositions.reserve(order.size());
+            for (qsizetype i = 0; i < order.size(); ++i) {
+                m_stackPositions.insert(order.at(i), i);
+            }
+        }
+        if (m_stackPositions.value(w, -1) > m_stackPositions.value(source, -1)) {
             (*it)->stale = true;
         }
     }
@@ -168,7 +206,7 @@ void TachiBlurEffect::behindChanged(EffectWindow *source)
 bool TachiBlurEffect::mustRetake(EffectWindow *w) const
 {
     const auto it = m_copies.constFind(w);
-    return it == m_copies.cend() || (*it)->stale || m_clock.elapsed() < m_retakeUntil || effects->activeFullScreenEffect();
+    return it == m_copies.cend() || (*it)->stale || effects->activeFullScreenEffect();
 }
 
 TachiBlurEffect::~TachiBlurEffect() = default;
@@ -305,7 +343,7 @@ bool TachiBlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
     Copy &copy = *slot;
     const QSize needed(std::max(1, int(std::ceil(sample.width() * small))), std::max(1, int(std::ceil(sample.height() * small))));
     const bool retake = copy.stale || copy.sample != sample || copy.scale != scale || !copy.texture
-        || m_clock.elapsed() < m_retakeUntil || effects->activeFullScreenEffect();
+        || effects->activeFullScreenEffect();
     if (retake) {
         if (!copy.texture || copy.texture->size() != needed) {
             copy.framebuffer.reset();

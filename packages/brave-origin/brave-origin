@@ -1,0 +1,15 @@
+#!/bin/sh
+# Tachi defaults: draw natively on Wayland, decode video on the Mac's video
+# engine (Aurora's AVD VA-API driver) instead of the CPU, encode video for
+# calls, screen sharing and recording on the Mac's video encoder (the same
+# driver drives Apple AVE through VA-API; Omarchy turns this on the same
+# way), and hand video to
+# the compositor as its own layer (Wayland overlay delegation, hardware
+# overlays) so fullscreen video can go straight to the screen. Extra switches
+# come from ~/.config/brave-flags.conf, one per line, and are added after
+# these, so a user can override them.
+defaults="--ozone-platform-hint=auto --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,AcceleratedVideoEncoder,VaapiIgnoreDriverChecks,WaylandOverlayDelegation --enable-hardware-overlays=single-fullscreen,single-on-top,underlay"
+flags=
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/brave-flags.conf"
+[ -r "$conf" ] && flags=$(grep -v '^\s*#' "$conf" | tr '\n' ' ')
+exec /opt/brave-origin/brave-origin $defaults $flags "$@"

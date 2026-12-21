@@ -1,0 +1,15 @@
+#!/bin/sh
+
+# Apply the shipped preset, as Fedora's %systemd_post does. The unit stays
+# inert via ConditionPathExistsGlob until an upgrade stages state.
+_preset_upgrade_unit() {
+  systemctl --preset-mode=enable-only preset aurora-stub-finish.service >/dev/null 2>&1 || :
+}
+
+post_install() {
+  _preset_upgrade_unit
+}
+
+pre_remove() {
+  systemctl --no-reload disable aurora-stub-finish.service >/dev/null 2>&1 || :
+}

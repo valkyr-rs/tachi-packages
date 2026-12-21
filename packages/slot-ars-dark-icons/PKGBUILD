@@ -5,7 +5,7 @@
 # downloads, so Tachi keeps a copy here, taken as released on 18 Dec 2026.
 pkgname=slot-ars-dark-icons
 pkgver=20261218
-pkgrel=4
+pkgrel=8
 pkgdesc='Slot-Ars-Dark-Icons, an icon set for dark desktops, by L4ki'
 arch=('any')
 license=('GPL-3.0-only')
@@ -13,7 +13,8 @@ url='https://store.kde.org/p/2377209'
 # Icons it doesn't have come from Breeze Dark.
 # gtk-update-icon-cache brings the pacman hook that builds the icon look-up
 # file (icon-theme.cache) on install, so apps find icons fast.
-depends=('breeze-icons' 'gtk-update-icon-cache')
+depends=('breeze-icons' 'gtk-update-icon-cache' 'tachi-branding')
+makedepends=('util-linux')
 source=('Slot-Ars-Dark-Icons.tar.zst' 'LICENSE')
 sha256sums=('c2500184b69fa3e425a16568d8734fb194f9c6a87b510c45f1ff7b70d212d89a'
             'fb981668c18a279e285fc4d83fba1e836cc84dd4daa73c9697d3cfd2d8aca6e0')
@@ -33,5 +34,36 @@ package() {
   ln -sf app.drey.Toggle.svg "$apps/systemsettings.svg"
   # Bazaar (Tachi's app store) has no icon in the pack: use its App Store one.
   ln -sf Appstore.svg "$apps/io.github.kolunmi.Bazaar.svg"
+  # The dock's trash asks for the outline (-symbolic) icons when it sits in a
+  # panel; show the pack's glass bin there instead, empty and full.
+  local t="$pkgdir/usr/share/icons/Slot-Ars-Dark-Icons"
+  # The dock's trash asks for user-trash and user-trash-full; places/16 is
+  # found first and holds an older bin, so point it at glass bin 1 too.
+  ln -sf ../scalable/user-trash.svg "$t/places/16/user-trash.svg"
+  ln -sf ../scalable/user-trash-full.svg "$t/places/16/user-trash-full.svg"
+  ln -sf ../scalable/user-trash.svg "$t/places/symbolic/user-trash-symbolic.svg"
+  ln -sf ../../places/scalable/user-trash-full.svg "$t/status/symbolic/user-trash-full-symbolic.svg"
+  local n
+  for n in 16 22 24; do
+    ln -sf ../../places/scalable/user-trash-full.svg "$t/panel/$n/user-trash-full-symbolic.svg"
+  done
+  # Tachi, not KDE: every name that shows KDE's or Plasma's logo (start
+  # button, About pages, Plasma's own icon), here or in the Breeze icons
+  # behind the pack, shows Tachi's logo. The pack's own copies go at every
+  # size, and one copy in places/scalable covers every size, so no lookup
+  # reaches Breeze's.
+  local logo=/usr/share/icons/hicolor/512x512/apps/tachi-logo.png f
+  for n in start-here start-here-symbolic start-here-kde start-here-kde-symbolic \
+           start-here-kde-plasma start-here-kde-plasma-symbolic start-here-neon \
+           kde kde-symbolic kde-logo kde-frameworks kde-framework kdeapp \
+           plasma plasma-symbolic plasmashell desktop-environment-kde \
+           distributor-logo distributor-logo-symbolic distributor-logo-kde \
+           distributor-logo-neon distributor-logo-kdeneon; do
+    find "$t" \( -name "$n.svg" -o -name "$n.svgz" -o -name "$n.png" \) -delete
+    ln -s "$logo" "$t/places/scalable/$n.png"
+  done
+  # Keep every theme name and symbolic link. Identical regular files
+  # can share storage within this package, even across icon sizes.
+  hardlink --method memcmp --ignore-time --respect-xattrs --reflink=never "$t"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

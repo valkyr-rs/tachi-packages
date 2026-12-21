@@ -2,25 +2,36 @@
 # as on the Steam Deck. Tachi ships the project's own official ARM64 build.
 pkgname=decky-loader
 pkgver=4.0.0
-pkgrel=2
+pkgrel=5
+install=decky-loader.install
 pkgdesc='Plugin loader for Steam Big Picture and Game Mode (official ARM64 build)'
 arch=('aarch64')
 url='https://github.com/SteamDeckHomebrew/decky-loader'
 license=('GPL-2.0-only')
-depends=('tachi-steam')
+depends=('tachi-steam' 'util-linux')
 # PyInstaller single-file program: stripping it breaks it.
 options=('!strip' '!debug')
 source=("PluginLoader-arm64-$pkgver::$url/releases/download/v$pkgver/PluginLoader-arm64"
         'decky-loader-start'
-        'decky-loader.service')
+        'decky-loader.service'
+        'decky-loader.path'
+        'test-decky-loader-start')
 sha256sums=('2c448e6610275d649f94e0e8c55b1b48b8f3cc49c591a7083e0a929d1ec2e5d6'
-            '5131e7d050d37a6b6585f907dc924c337f9f3cce2fb5bfb50d7edc9c6f5b053d'
-            '9cc94f92e6a8db65326f5993b261bb6bcbc68b8a7a7ca05c3be7ac69eabcb2ca')
+            'a48c3913d2a620e14d4a2374bedb2e77cd44bed33958233040314dae7d5ebe02'
+            '9bd781c55d159c9587545762bccb00a49ff65d42a887dd112579d9555f8d5016'
+            '52009589eea357bf1364ba342de946ceb3a8ad0ca7a9ef2f6dcc5eab195b891c'
+            'e26783ece46e933141305a4ee68c3d32088b162869e879b96054b475885a8934')
+
+check() {
+  bash test-decky-loader-start "$srcdir"
+}
 
 package() {
   install -Dm755 "PluginLoader-arm64-$pkgver" "$pkgdir/usr/lib/decky-loader/PluginLoader"
   install -Dm755 decky-loader-start "$pkgdir/usr/lib/decky-loader/decky-loader-start"
   install -Dm644 decky-loader.service "$pkgdir/usr/lib/systemd/system/decky-loader.service"
-  install -d "$pkgdir/usr/lib/systemd/system/multi-user.target.wants"
-  ln -s ../decky-loader.service "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/decky-loader.service"
+  # Runs only while Steam is open (see decky-loader-start).
+  install -Dm644 decky-loader.path "$pkgdir/usr/lib/systemd/system/decky-loader.path"
+  install -d "$pkgdir/usr/lib/systemd/system/paths.target.wants"
+  ln -s ../decky-loader.path "$pkgdir/usr/lib/systemd/system/paths.target.wants/decky-loader.path"
 }

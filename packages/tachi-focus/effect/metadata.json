@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Category": "Tools",
+        "Description": "The app you're using gets the fast cores and its memory kept; apps on other desktops or minimised step back",
+        "EnabledByDefault": true,
+        "License": "GPL",
+        "Name": "Tachi Focus"
+    },
+    "org.kde.kwin.effect": {
+        "internal": false
+    }
+}

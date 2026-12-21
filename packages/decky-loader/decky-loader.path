@@ -1,0 +1,11 @@
+# Starts Decky when Tachi's steam launcher says Steam is open.
+[Unit]
+Description=Start Decky Loader when Steam opens
+
+[Path]
+# Any account: the launcher writes the note in that user's own runtime folder.
+PathExistsGlob=/run/user/*/tachi-steam-running
+Unit=decky-loader.service
+
+[Install]
+WantedBy=paths.target

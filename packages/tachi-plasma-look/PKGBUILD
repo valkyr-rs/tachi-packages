@@ -3,19 +3,26 @@
 # window frames with title bars that match the windows.
 pkgname=tachi-plasma-look
 pkgver=1
-pkgrel=7
+pkgrel=15
 pkgdesc="Tachi's Plasma look-and-feel, colours and bar layout"
 arch=('any')
 license=('GPL-2.0-or-later')
-url='https://example.invalid/tachi'
-depends=('plasma-workspace' 'breeze' 'inter-font' 'keepassxc' 'oo7' 'slot-ars-dark-icons' 'plasma-theme-mokka')
+url='https://github.com/valkyr-rs/tachi-packages'
+depends=('plasma-workspace' 'tachi-splash' 'breeze' 'inter-font' 'keepassxc' 'oo7' 'slot-ars-dark-icons' 'plasma-theme-mokka')
 makedepends=('keepassxc' 'plasma-theme-mokka')
 # The glass was dropped from Tachi; installing this removes it.
 conflicts=('tachi-kwin-glass')
 replaces=('tachi-kwin-glass')
 backup=('etc/xdg/kdeglobals' 'etc/xdg/breezerc' 'etc/xdg/kwinrc' 'etc/xdg/klaunchrc' 'etc/xdg/kwinrulesrc' 'etc/xdg/kwalletrc' 'etc/xdg/baloofilerc' 'etc/xdg/xdg-desktop-portal/kde-portals.conf' 'etc/xdg/plasmarc' 'etc/xdg/kcminputrc')
 
+check() {
+  # The look update keeps people's own settings (made-up home folders).
+  sh "$startdir/look/test-update-look.sh"
+}
+
 package() {
+  # Limit this policy to Plasma. Other Qt applications keep their defaults.
+  install -Dm644 "$startdir/look/preload.conf" "$pkgdir/usr/lib/systemd/user/plasma-plasmashell.service.d/60-tachi-preload.conf"
   local dir="$pkgdir/usr/share/plasma/look-and-feel/org.tachi.desktop"
   install -Dm644 "$startdir/look/metadata.json" "$dir/metadata.json"
   install -Dm644 "$startdir/look/contents/defaults" "$dir/contents/defaults"
@@ -33,6 +40,9 @@ package() {
   install -Dm644 "$startdir/look/desktoptheme/widgets/tabbar.svg" "$theme/widgets/tabbar.svg"
   # Mokka's text boxes without the bright look when clicked (CC BY-SA 4.0).
   install -Dm644 "$startdir/look/desktoptheme/widgets/lineedit.svg" "$theme/widgets/lineedit.svg"
+  # Tachi's own list and menu highlight (Mokka's showed a line through short rows).
+  install -Dm644 "$startdir/look/desktoptheme/widgets/viewitem.svg" "$theme/widgets/viewitem.svg"
+  install -Dm644 "$startdir/look/desktoptheme/widgets/listitem.svg" "$theme/widgets/listitem.svg"
   # Mokka's divider lines, made see-through (CC BY-SA 4.0).
   install -Dm644 "$startdir/look/desktoptheme/widgets/line.svg" "$theme/widgets/line.svg"
   # Mokka's pop-up background with a thin right edge, so the start menu's
@@ -46,7 +56,7 @@ package() {
   local mokka=/usr/share/plasma/desktoptheme/Mokka f
   while IFS= read -r f; do
     case "$f" in
-      metadata.json | plasmarc | colors | preview/* | */panel-background.* | widgets/tasks.* | widgets/tabbar.* | widgets/lineedit.* | widgets/line.* | */dialogs/background.* | dialogs/background.*) continue ;;
+      metadata.json | plasmarc | colors | preview/* | */panel-background.* | widgets/tasks.* | widgets/tabbar.* | widgets/lineedit.* | widgets/line.* | widgets/viewitem.* | widgets/listitem.* | */dialogs/background.* | dialogs/background.*) continue ;;
     esac
     install -d "$theme/$(dirname "$f")"
     ln -s "$mokka/$f" "$theme/$f"
@@ -62,6 +72,8 @@ package() {
   # not the Breeze look the setup copies in (see the file).
   install -Dm644 "$startdir/look/tachi-new-account-look.sh" \
     "$pkgdir/etc/xdg/plasma-workspace/env/tachi-new-account-look.sh"
+  install -Dm644 "$startdir/look/tachi-update-look.sh" \
+    "$pkgdir/etc/xdg/plasma-workspace/env/tachi-update-look.sh"
   # Super+Space: quick launcher.
   install -Dm644 "$startdir/look/skel/kglobalshortcutsrc" "$pkgdir/etc/skel/.config/kglobalshortcutsrc"
 
@@ -71,8 +83,11 @@ package() {
   install -Dm644 "$startdir/look/skel/keepassxc.ini" "$pkgdir/etc/skel/.config/keepassxc/keepassxc.ini"
   # Apps start KeePassXC through this, once a password database exists.
   install -Dm755 "$startdir/look/keepassxc-on-demand" "$pkgdir/usr/lib/tachi/keepassxc-on-demand"
+  # In /usr/local/share, which D-Bus reads before /usr/share: gnome-keyring
+  # has a file of the same name in /usr/share, so the two can be installed
+  # together (Proton VPN needs it) and KeePassXC still answers.
   install -Dm644 "$startdir/look/org.freedesktop.secrets.service" \
-    "$pkgdir/usr/share/dbus-1/services/org.freedesktop.secrets.service"
+    "$pkgdir/usr/local/share/dbus-1/services/org.freedesktop.secrets.service"
   # Flatpak apps' passwords go through oo7's Secret portal into KeePassXC,
   # not to KDE Wallet (off on Tachi).
   install -Dm644 "$startdir/look/kde-portals.conf" "$pkgdir/etc/xdg/xdg-desktop-portal/kde-portals.conf"

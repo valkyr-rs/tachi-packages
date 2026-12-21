@@ -8,12 +8,15 @@
  * Everything happens in a temporary folder. snapper is never run: for the
  * whole-hook tests this program stands in for it (run under the name
  * "snapper", it writes down its arguments and prints a made-up number).
+ * The "no undo point" notice and its system log line are pointed into the
+ * temporary folder as well, never at /var/lib/tachi or the real log.
  * No root needed, nothing outside the temporary folder is touched.
  */
 
 #define TACHI_SNAP_PAC_TEST 1
 #include "tachi-snap-pac.c"
 
+#include <dirent.h>
 #include <ftw.h>
 #include <libgen.h>
 
@@ -884,6 +887,59 @@ static void check_file(const char *name, const char *want)
     free(got);
 }
 
+/* Stands in for the system log: the line goes in syslog.log instead. */
+static char fake_log_path[PATH_MAX];
+static void fake_log(const char *text)
+{
+    FILE *f = fopen(fake_log_path, "a");
+    if (!f)
+        return;
+    fprintf(f, "%s\n", text);
+    fclose(f);
+}
+
+static bool yes(void) { return true; }
+static bool no(void) { return false; }
+
+#define MISSED_LINE(reason) \
+    "Tachi: no undo point was made before this update: " reason " The update continues.\n"
+
+static bool ends_with(const char *s, const char *end)
+{
+    size_t a = strlen(s), b = strlen(end);
+    return a >= b && strcmp(s + a - b, end) == 0;
+}
+
+/* The notice is there and is exactly two lines: a UTC time like
+ * 2026-12-19T08:15:30Z, then the reason. Nothing else is in its folder. */
+static void check_notice(const char *reason)
+{
+    char *got = slurp(tpath("notice/snapshot-missed"));
+    bool stamp = strlen(got) > 21 && got[20] == '\n';
+    for (int i = 0; stamp && i < 20; i++) {
+        char want = "dddd-dd-ddTdd:dd:ddZ"[i];
+        stamp = want == 'd' ? got[i] >= '0' && got[i] <= '9' : got[i] == want;
+    }
+    CHECK(stamp);
+    if (stamp) {
+        char want[256];
+        snprintf(want, sizeof want, "%s\n", reason);
+        CHECK_STR(got + 21, want);
+    }
+    free(got);
+    struct stat st;
+    CHECK(lstat(tpath("notice/snapshot-missed"), &st) == 0 && S_ISREG(st.st_mode) &&
+          (st.st_mode & 07777) == 0644);
+    CHECK(lstat(tpath("notice"), &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 07777) == 0755);
+    int entries = 0;
+    DIR *dir = opendir(tpath("notice"));
+    for (struct dirent *e; dir && (e = readdir(dir));)
+        entries += strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0;
+    if (dir)
+        closedir(dir);
+    CHECK(entries == 1); /* the temporary file is gone */
+}
+
 static void test_whole_hook(void)
 {
     char self[PATH_MAX];
@@ -907,6 +963,10 @@ static void test_whole_hook(void)
     unsetenv("FAKE_SNAPPER_FAIL");
     proc1_root = "/"; /* not in a chroot */
     proc_dir = tmpdir;
+    char *notice = xstrdup(tpath("notice/snapshot-missed"));
+    notice_dir = xstrdup(tpath("notice")); /* never the real /var/lib/tachi */
+    snprintf(fake_log_path, sizeof fake_log_path, "%s", tpath("syslog.log"));
+    notice_log = fake_log; /* never the real system log */
     char pdir[64];
     snprintf(pdir, sizeof pdir, "%d", (int)getpid());
     mkdir(tpath(pdir), 0700);
@@ -934,6 +994,8 @@ static void test_whole_hook(void)
     check_file("hook.out", "");
     check_file("tmp/snap-pac-pre_root", "41");
     check_file("tmp/snap-pac-pre_home", "41");
+    CHECK(access(notice, F_OK) < 0); /* nothing went wrong: no notice */
+    check_file("syslog.log", "(missing)");
 
     current = "whole hook: post";
     unlink(tpath("snapper.log"));
@@ -977,8 +1039,70 @@ static void test_whole_hook(void)
     char *err = slurp(tpath("hook.err"));
     CHECK(strncmp(err, "fake snapper failing\n==> root: \n" PROG ": snapper failed for root",
                   60) == 0);
+    CHECK(ends_with(err, MISSED_LINE("The snapshot tool failed.")));
     free(err);
     CHECK(access(pre_root, F_OK) < 0); /* no number kept, old one gone */
+    check_notice("The snapshot tool failed.");
+    check_file("syslog.log", "no undo point was made before this update: The snapshot tool failed. "
+                             "(snapper exited with status 1)\n");
+
+    current = "whole hook: skipping leaves the notice alone";
+    setenv("SNAP_PAC_SKIP", "1", 1);
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    unsetenv("SNAP_PAC_SKIP");
+    check_notice("The snapshot tool failed.");
+
+    current = "whole hook: a post snapshot leaves the notice alone";
+    CHECK(HOOK("vim\n", "post", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    check_notice("The snapshot tool failed.");
+
+    current = "whole hook: the next good pre snapshot removes the notice";
+    unlink(tpath("snapper.log"));
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    check_file("hook.err", "==> root: 42\n");
+    CHECK(access(notice, F_OK) < 0);
+    check_file("tmp/snap-pac-pre_root", "42");
+    unlink(pre_root);
+
+    current = "whole hook: snapper not installed";
+    unlink(tpath("snapper.log"));
+    unlink(tpath("syslog.log"));
+    mkdir(tpath("empty"), 0700);
+    setenv("PATH", tpath("empty"), 1);
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    setenv("PATH", path, 1);
+    err = slurp(tpath("hook.err"));
+    CHECK(ends_with(err, MISSED_LINE("The snapshot tool is not installed.")));
+    free(err);
+    check_file("snapper.log", "(missing)");
+    check_notice("The snapshot tool is not installed.");
+    CHECK(access(pre_root, F_OK) < 0);
+
+    current = "whole hook: a notice is replaced, not followed through a link";
+    unlink(notice);
+    write_str(tpath("elsewhere"), "untouched");
+    CHECK(symlink(tpath("elsewhere"), notice) == 0);
+    setenv("FAKE_SNAPPER_FAIL", "1", 1);
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    unsetenv("FAKE_SNAPPER_FAIL");
+    check_notice("The snapshot tool failed.");
+    check_file("elsewhere", "untouched");
+
+    current = "whole hook: a notice folder that is a link is not used";
+    unlink(notice);
+    CHECK(rmdir(tpath("notice")) == 0);
+    mkdir(tpath("elsewhere-dir"), 0755);
+    CHECK(symlink(tpath("elsewhere-dir"), tpath("notice")) == 0);
+    setenv("FAKE_SNAPPER_FAIL", "1", 1);
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    unsetenv("FAKE_SNAPPER_FAIL");
+    CHECK(access(tpath("elsewhere-dir/snapshot-missed"), F_OK) < 0);
+    err = slurp(tpath("hook.err"));
+    CHECK(strstr(err, MISSED_LINE("The snapshot tool failed.")) != NULL);
+    CHECK(strstr(err, "Tachi: a note about this could not be saved: ") != NULL);
+    free(err);
+    CHECK(unlink(tpath("notice")) == 0);
+    unlink(tpath("syslog.log"));
 
     current = "whole hook: skipped";
     unlink(tpath("snapper.log"));
@@ -988,17 +1112,103 @@ static void test_whole_hook(void)
     check_file("hook.err", "snapper snapshots skipped\n");
     check_file("snapper.log", "(missing)");
 
-    current = "whole hook: bad ini stops before snapper";
+    /* None of these may stop the update: with AbortOnFail on the pre hook,
+     * any other exit status makes pacman refuse the whole transaction. */
+    current = "whole hook: bad ini stops before snapper, not the update";
+    unlink(tpath("snapper.log"));
     write_str(tpath("bad.ini"), "[root]\nsnapshot = sometimes\n");
-    CHECK(HOOK("vim\n", "pre", "--ini", tpath("bad.ini"), "--conf", conf) == 1);
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("bad.ini"), "--conf", conf) == 0);
     check_file("snapper.log", "(missing)");
-    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", tpath("no-conf")) == 1);
+    check_file("hook.err", MISSED_LINE("The snapshot settings file has a mistake in it."));
+    check_notice("The snapshot settings file has a mistake in it.");
+
+    current = "whole hook: malformed ini does not stop the update";
+    unlink(notice);
+    unlink(tpath("syslog.log"));
+    write_str(tpath("broken.ini"), "[root\nx\n");
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("broken.ini"), "--conf", conf) == 0);
     check_file("snapper.log", "(missing)");
+    check_file("hook.err", MISSED_LINE("The snapshot settings file could not be read."));
+    check_file("hook.out", "");
+    check_notice("The snapshot settings file could not be read.");
+    err = slurp(tpath("syslog.log"));
+    CHECK(strncmp(err, "no undo point was made before this update: "
+                       "The snapshot settings file could not be read. (", 90) == 0);
+    CHECK(strstr(err, "File contains no section headers") != NULL);
+    CHECK(strchr(err, '\n') == err + strlen(err) - 1); /* one line */
+    free(err);
+
+    current = "whole hook: missing snapper settings do not stop the update";
+    unlink(notice);
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", tpath("no-conf")) == 0);
+    check_file("snapper.log", "(missing)");
+    check_file("hook.err", MISSED_LINE("The snapshot tool's own settings could not be read."));
+    check_notice("The snapshot tool's own settings could not be read.");
+
+    current = "whole hook: unreadable /proc/1/root does not stop the update";
+    unlink(notice);
+    char *gone = xstrdup(tpath("no-such"));
+    proc1_root = gone;
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    proc1_root = "/";
+    free(gone);
+    check_file("snapper.log", "(missing)");
+    check_file("hook.err", MISSED_LINE("The snapshot could not be prepared."));
+    check_notice("The snapshot could not be prepared.");
+
+    current = "whole hook: a post hook problem is reported without a notice";
+    unlink(notice);
+    CHECK(HOOK("vim\n", "post", "--ini", tpath("broken.ini"), "--conf", conf) == 0);
+    check_file("hook.err", "Tachi: no snapshot was made after this update: "
+                           "The snapshot settings file could not be read.\n");
+    CHECK(access(notice, F_OK) < 0);
+
+    current = "whole hook: a good pre snapshot after bad settings removes the notice";
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("broken.ini"), "--conf", conf) == 0);
+    CHECK(access(notice, F_OK) == 0);
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", conf) == 0);
+    CHECK(access(notice, F_OK) < 0);
+    check_file("snapper.log",
+               "CALL <--config> <root> <create> <--cleanup-algorithm> <number> <--print-number> "
+               "<--description> <pacman -S it's \"$(id)\"> <--type> <pre>\n");
+    unlink(tpath("snapper.log"));
+    unlink(pre_root);
+
+    current = "whole hook: Btrfs with no configuration is a missed undo point";
+    unlink(tpath("syslog.log"));
+    root_is_btrfs = yes;
+    write_str(tpath("empty.conf"), "SNAPPER_CONFIGS=\"\"\n");
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", tpath("empty.conf")) == 0);
+    check_file("snapper.log", "(missing)");
+    check_file("hook.err", MISSED_LINE("Snapshots are not set up on this Mac."));
+    check_notice("Snapshots are not set up on this Mac.");
+    unlink(notice);
+    write_str(tpath("home.conf"), "SNAPPER_CONFIGS=\"home\"\n");
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", tpath("home.conf")) == 0);
+    check_notice("Snapshots are not set up on this Mac.");
+    unlink(notice);
+
+    current = "whole hook: no notice after the update, off Btrfs, in a chroot or by choice";
+    CHECK(HOOK("vim\n", "post", "--ini", tpath("none.ini"), "--conf", tpath("empty.conf")) == 0);
+    check_file("hook.err", "");
+    root_is_btrfs = no;
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", tpath("empty.conf")) == 0);
+    check_file("hook.err", "");
+    root_is_btrfs = yes;
+    proc1_root = "/dev";
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("none.ini"), "--conf", tpath("empty.conf")) == 0);
+    check_file("hook.err", "");
+    proc1_root = "/";
+    write_str(tpath("off.ini"), "[root]\nsnapshot = no\n");
+    CHECK(HOOK("vim\n", "pre", "--ini", tpath("off.ini"), "--conf", conf) == 0);
+    check_file("hook.err", "");
+    check_file("snapper.log", "(missing)");
+    CHECK(access(notice, F_OK) < 0);
 
     current = "whole hook: bad command line";
     CHECK(HOOK("", "sideways") == 2);
     check_file("snapper.log", "(missing)");
-    free(conf), free(inifile), free(pre_root);
+    free(conf), free(inifile), free(pre_root), free(notice);
 }
 
 /* ------------------------------------------------------------------------- */

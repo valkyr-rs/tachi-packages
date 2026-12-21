@@ -1,0 +1,35 @@
+# Brave Origin (Brave without Rewards, Wallet, VPN or Leo), from Brave's
+# own Linux arm64 release, as Tachi's default browser.
+pkgname=brave-origin
+pkgver=1.101.66
+pkgrel=4
+pkgdesc='Brave Origin web browser (official arm64 build)'
+arch=('aarch64')
+license=('MPL-2.0')
+url='https://brave.com/origin/'
+depends=('gtk3' 'nss' 'alsa-lib' 'libxss' 'libpulse' 'xdg-utils')
+provides=('brave')
+conflicts=('brave-bin' 'brave-browser')
+replaces=('brave-browser')
+options=('!strip' '!debug')
+source=("https://github.com/brave/brave-browser/releases/download/v$pkgver/brave-origin-$pkgver-linux-arm64.zip"
+        'brave-origin' 'brave-origin.desktop')
+noextract=("brave-origin-$pkgver-linux-arm64.zip")
+# The zip's sum matches Brave's published .sha256 for this release.
+sha256sums=('4787d8d073f888da8c7693d93bf174988492c94158ed6467d2b0f05490b63866'
+            '7ace248a52f5f2046d91b45cd0959d1b543f2e7c0f535a56a079cca8d43d03e0'
+            '6d827cd0f4bd64a6ffb6a76ed5637a76ca3ac7ff0289d271ebbba2df86c08af9')
+
+package() {
+  install -d "$pkgdir/opt/brave-origin"
+  bsdtar -xf "brave-origin-$pkgver-linux-arm64.zip" -C "$pkgdir/opt/brave-origin"
+  chmod 4755 "$pkgdir/opt/brave-origin/chrome-sandbox"
+  install -Dm755 brave-origin "$pkgdir/usr/bin/brave-origin"
+  ln -s brave-origin "$pkgdir/usr/bin/brave"
+  install -Dm644 brave-origin.desktop "$pkgdir/usr/share/applications/brave-origin.desktop"
+  local size
+  for size in 16 24 32 48 64 128 256; do
+    install -Dm644 "$pkgdir/opt/brave-origin/product_logo_$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/brave-origin.png"
+  done
+}
