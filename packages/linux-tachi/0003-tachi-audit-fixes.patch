@@ -9,19 +9,24 @@ Written against aurora-silicon/linux 88919168e5ba and carried to the base
 below. Aurora has since fixed some of the same bugs, whose parts are gone
 from here: the reference an ANE mapping of no pages kept, the overflow in
 the attachment sizes of a render, and the sound card of a display unbound
-while a stream or a mode set still used it. Aurora's fix for a CRTC that
+while a stream or a mode set still used it (its state now belongs to the
+card), the DockChannel firmware buffers a restart allocated again (now kept
+and reused), and the wrong size freed for a reused neural engine buffer.
+Taking the smallest parked buffer that fits stays. New here: a failed mmap
+through the compatibility layer unmaps by bytes, as native page counts are
+short for a mapping of smaller user pages. Aurora's fix for a CRTC that
 fails to register frees it even when the DRM core has listed it, so ours
 stays. A Wi-Fi data ring that fails to open still restarts the firmware,
 except for the new optional AWDL rings, which the station does without.
 Not yet run on hardware.
 
-Base: aurora-silicon/linux 5d87fa79150ac61d161df0f5e2408d04d9a296c8
+Base: aurora-silicon/linux f4f752fa2407b062dbf867f2145dc702fbfcb73d
 
 diff --git a/arch/arm64/kernel/process.c b/arch/arm64/kernel/process.c
-index edf5f23..3ca63cf 100644
+index f18582d..6080d88 100644
 --- a/arch/arm64/kernel/process.c
 +++ b/arch/arm64/kernel/process.c
-@@ -784,19 +784,24 @@ int arch_prctl_mem_model_set(struct task_struct *t, unsigned long val)
+@@ -801,19 +801,24 @@ int arch_prctl_mem_model_set(struct task_struct *t, unsigned long val)
  		return 0;
  
  	if (alternative_has_cap_unlikely(ARM64_HAS_TSO_APPLE)) {
@@ -90,7 +95,7 @@ index dcce211..369875b 100644
  		if (ret == -EINPROGRESS) {
  			mutex_unlock(&f->lock);
 diff --git a/drivers/accel/ane/ane_t6021_rtclient_main.c b/drivers/accel/ane/ane_t6021_rtclient_main.c
-index 3f95045..86b159a 100644
+index 2f581f4..00210f5 100644
 --- a/drivers/accel/ane/ane_t6021_rtclient_main.c
 +++ b/drivers/accel/ane/ane_t6021_rtclient_main.c
 @@ -370,6 +370,10 @@ struct ane_t6021_fd {
@@ -104,15 +109,7 @@ index 3f95045..86b159a 100644
  
  struct ane_t6021_bo {
  	struct list_head node;
-@@ -379,6 +383,7 @@ struct ane_t6021_bo {
- 	void *cpu;			/* coherent mapping */
- 	dma_addr_t dma;
- 	size_t size;
-+	size_t alloc;			/* the size it was allocated with */
- 	u64 fw_epoch;
- 	bool fw_ref;			/* the firmware received this IOVA */
- 	struct device *dev;
-@@ -420,13 +425,20 @@ MODULE_PARM_DESC(bo_total_bytes,
+@@ -421,13 +425,20 @@ MODULE_PARM_DESC(bo_total_bytes,
  static atomic_t ane_t6021_quarantined = ATOMIC_INIT(0);
  
  /* Parked io BOs: their last user is gone, the IOVA stays mapped and the
@@ -134,18 +131,7 @@ index 3f95045..86b159a 100644
  static DEFINE_SPINLOCK(ane_t6021_bo_pool_lock);
  
  /* Final put: the last handle or mapping is gone. The firmware must never
-@@ -437,8 +449,8 @@ static DEFINE_SPINLOCK(ane_t6021_bo_pool_lock);
-  */
- static void ane_t6021_bo_destroy(struct ane_t6021_bo *bo)
- {
--	atomic64_sub(PAGE_ALIGN(bo->size), &ane_t6021_bo_total_bytes);
--	dma_free_coherent(bo->dev, bo->size, bo->cpu, bo->dma);
-+	atomic64_sub(PAGE_ALIGN(bo->alloc), &ane_t6021_bo_total_bytes);
-+	dma_free_coherent(bo->dev, bo->alloc, bo->cpu, bo->dma);
- 	kfree(bo);
- }
- 
-@@ -471,6 +483,7 @@ static void ane_t6021_bo_new_epoch(void)
+@@ -507,6 +518,7 @@ static void ane_t6021_bo_new_epoch(void)
  
  	spin_lock(&ane_t6021_bo_pool_lock);
  	ane_t6021_bo_epoch++;
@@ -153,7 +139,7 @@ index 3f95045..86b159a 100644
  	list_splice_init(&ane_t6021_bo_pool, &reap);
  	list_splice_init(&ane_t6021_bo_held, &reap);
  	spin_unlock(&ane_t6021_bo_pool_lock);
-@@ -480,30 +493,48 @@ static void ane_t6021_bo_new_epoch(void)
+@@ -516,31 +528,48 @@ static void ane_t6021_bo_new_epoch(void)
  	}
  }
  
@@ -168,7 +154,7 @@ index 3f95045..86b159a 100644
 -	bo->fw_epoch = ane_t6021_bo_epoch;
 -	bo->fw_ref = true;
 +	u64 cap = ((u64)bo_total_max_mb << 20) / 2;
-+	u64 bytes = PAGE_ALIGN(bo->alloc);
++	u64 bytes = bo->alloc_size;
 +	int ret = 0;
 +
 +	spin_lock(&ane_t6021_bo_pool_lock);
@@ -190,6 +176,7 @@ index 3f95045..86b159a 100644
 +/* The smallest parked io BO that holds SIZE bytes, or NULL. */
  static struct ane_t6021_bo *ane_t6021_bo_pool_take(size_t size)
  {
+-	size_t alloc_size = PAGE_ALIGN(size);
 -	struct ane_t6021_bo *bo;
 +	struct ane_t6021_bo *bo, *best = NULL;
  
@@ -197,13 +184,13 @@ index 3f95045..86b159a 100644
  		return NULL;
  	spin_lock(&ane_t6021_bo_pool_lock);
  	list_for_each_entry(bo, &ane_t6021_bo_pool, node) {
--		if (PAGE_ALIGN(bo->size) == PAGE_ALIGN(size)) {
+-		if ((bo->alloc_size ?: PAGE_ALIGN(bo->size)) == alloc_size) {
 -			list_del(&bo->node);
 -			spin_unlock(&ane_t6021_bo_pool_lock);
 -			return bo;
 -		}
-+		if (PAGE_ALIGN(bo->alloc) >= PAGE_ALIGN(size) &&
-+		    (!best || bo->alloc < best->alloc))
++		if (bo->alloc_size >= PAGE_ALIGN(size) &&
++		    (!best || bo->alloc_size < best->alloc_size))
 +			best = bo;
  	}
 +	if (best)
@@ -214,7 +201,7 @@ index 3f95045..86b159a 100644
  }
  
  /* A user mapping holds its BO's memory until it is torn down: open
-@@ -1607,6 +1638,9 @@ ane_t6021_sec_copy_alloc(struct ane_rtclient *ane, u64 size)
+@@ -1644,6 +1673,9 @@ ane_t6021_sec_copy_alloc(struct ane_rtclient *ane, u64 size)
  		atomic64_sub(alloc, &ane_t6021_bo_total_bytes);
  		return ERR_PTR(-ENOSPC);
  	}
@@ -224,7 +211,7 @@ index 3f95045..86b159a 100644
  	c = kzalloc_obj(*c);
  	if (!c)
  		goto err_account;
-@@ -1811,6 +1845,7 @@ static int ane_rtclient_load_program(struct ane_rtclient *ane,
+@@ -1848,6 +1880,7 @@ static int ane_rtclient_load_program(struct ane_rtclient *ane,
  	u32 key, gen;
  	u8 digest[SHA256_DIGEST_SIZE];
  	size_t binds_size;
@@ -232,7 +219,7 @@ index 3f95045..86b159a 100644
  	int ret, i, j;
  
  	BUILD_BUG_ON(DRM_ANE_MAX_SECTIONS != ANE_T6021_LOAD_SEC_COUNT);
-@@ -1861,6 +1896,12 @@ static int ane_rtclient_load_program(struct ane_rtclient *ane,
+@@ -1898,6 +1931,12 @@ static int ane_rtclient_load_program(struct ane_rtclient *ane,
  			ret = -EINVAL;
  			goto out;
  		}
@@ -245,7 +232,7 @@ index 3f95045..86b159a 100644
  		for (j = i + 1; j < user->section_count; j++) {
  			if (sections[i].id == sections[j].id) {
  				ret = -EINVAL;
-@@ -2300,9 +2341,11 @@ static int ane_rtclient_procedure_call(struct ane_rtclient *ane,
+@@ -2337,9 +2376,11 @@ static int ane_rtclient_procedure_call(struct ane_rtclient *ane,
  			/* Keep this IO element out of the reuse pool until completion. */
  			kref_get(&bo->refcount);
  			exec_bos[pinned++] = bo;
@@ -258,35 +245,27 @@ index 3f95045..86b159a 100644
  			*(__le32 *)(cmd + slot_base + 0x00) = cpu_to_le32(1);
  			*(__le32 *)(cmd + slot_base + 0x04) =
  				cpu_to_le32(ios[i].buffer_id);
-@@ -2364,11 +2407,13 @@ static int ane_t6021_bo_init_locked(struct drm_device *drm, void *data,
- 	    !fd)
+@@ -2403,11 +2444,13 @@ static int ane_t6021_bo_init_locked(struct drm_device *drm, void *data,
  		return -EINVAL;
+ 	alloc_size = PAGE_ALIGN(args->size);
  	/* A parked io BO is already mapped and counted; its old contents
 -	 * belong to another process, so it is zeroed like a new one.
 +	 * belong to another process, so all of it is zeroed like a new one.
 +	 * It may be larger than asked: the new owner reaches only args->size
 +	 * of it, but the engine is given its IOVA.
  	 */
- 	bo = ane_t6021_bo_pool_take(args->size);
+ 	bo = ane_t6021_bo_pool_take(alloc_size);
  	if (bo) {
--		memset(bo->cpu, 0, PAGE_ALIGN(args->size));
-+		memset(bo->cpu, 0, PAGE_ALIGN(bo->alloc));
+-		memset(bo->cpu, 0, alloc_size);
++		memset(bo->cpu, 0, bo->alloc_size);
  		goto publish;
  	}
  	/* Global coherent-memory accounting. Each BO is 16 KiB-aligned;
-@@ -2409,6 +2454,7 @@ static int ane_t6021_bo_init_locked(struct drm_device *drm, void *data,
- 		kfree(bo);
- 		return -ERANGE;
- 	}
-+	bo->alloc = args->size;
- publish:
- 	bo->size = args->size;
- 	bo->owner = fd;
 diff --git a/drivers/gpu/drm/apple/apple_drv.c b/drivers/gpu/drm/apple/apple_drv.c
-index c9db087..0d8dc03 100644
+index 88ac773..821c282 100644
 --- a/drivers/gpu/drm/apple/apple_drv.c
 +++ b/drivers/gpu/drm/apple/apple_drv.c
-@@ -2867,6 +2867,7 @@ static int apple_probe_per_dcp(struct device *dev,
+@@ -2882,6 +2882,7 @@ static int apple_probe_per_dcp(struct device *dev,
  	unsigned long *iomfb_surfaces = dcp_get_iomfb_surfaces(dcp);
  	int ret;
  	int connector_type;
@@ -294,7 +273,7 @@ index c9db087..0d8dc03 100644
  	u32 surf;
  	int zpos = 0;
  	bool supports_l10r = !dcp_fw_compat_is_12_x(dcp);
-@@ -2977,10 +2978,16 @@ static int apple_probe_per_dcp(struct device *dev,
+@@ -2992,10 +2993,16 @@ static int apple_probe_per_dcp(struct device *dev,
  	crtc = kzalloc(sizeof(*crtc), GFP_KERNEL);
  	if (!crtc)
  		return -ENOMEM;
@@ -312,7 +291,7 @@ index c9db087..0d8dc03 100644
  		return ret;
  	}
  
-@@ -3674,7 +3681,7 @@ static int apple_drm_init(struct device *dev)
+@@ -3689,7 +3696,7 @@ static int apple_drm_init(struct device *dev)
  
  	ret = drmm_mode_config_init(&apple->drm);
  	if (ret)
@@ -321,7 +300,7 @@ index c9db087..0d8dc03 100644
  
  	/*
  	 * IOMFB::UPPipeDCP_H13P::verify_surfaces produces the error "plane
-@@ -3705,7 +3712,7 @@ static int apple_drm_init(struct device *dev)
+@@ -3720,7 +3727,7 @@ static int apple_drm_init(struct device *dev)
  
  	ret = component_bind_all(dev, apple);
  	if (ret)
@@ -330,7 +309,7 @@ index c9db087..0d8dc03 100644
  
  	ret = apple_drm_init_dcp(dev);
  	if (ret)
-@@ -3839,6 +3846,13 @@ err_unbind:
+@@ -3854,6 +3861,13 @@ err_unbind:
  	apple_drm_quiesce_connectors(&apple->drm);
  	component_unbind_all(dev, NULL);
  	dcp_unlink(&apple->drm);
@@ -344,62 +323,6 @@ index c9db087..0d8dc03 100644
  	return ret;
  }
  
-diff --git a/drivers/gpu/drm/apple/audio.c b/drivers/gpu/drm/apple/audio.c
-index 9e52a40..30bc3e4 100644
---- a/drivers/gpu/drm/apple/audio.c
-+++ b/drivers/gpu/drm/apple/audio.c
-@@ -85,6 +85,12 @@ struct dcp_audio {
- 	struct device_link *dma_link;
- 	struct dma_chan *chan;
- 	struct snd_card *card;
-+	/*
-+	 * A card made here is not released yet (dcpaud_card_free()): one
-+	 * unbound with a PCM open lives until its last close, and its stream
-+	 * uses the state below, which is why no second card is made beside it.
-+	 */
-+	bool card_live;
- 	struct snd_jack *jack;
- 	struct snd_kcontrol *eld_ctl;
- 	struct snd_pcm_substream *substream;
-@@ -203,8 +209,11 @@ static void dcpaud_card_free(struct snd_card *card)
- 		return;
- 	put_device(cpriv->dma_dev);
- 	put_device(cpriv->dcp_dev);
--	if (cpriv->dcpaud)
-+	if (cpriv->dcpaud) {
-+		/* Its PCM and streams are gone: the next bind may make a card. */
-+		WRITE_ONCE(cpriv->dcpaud->card_live, false);
- 		dcpaud_put(cpriv->dcpaud);
-+	}
- }
- 
- /*
-@@ -2262,6 +2271,7 @@ static int dcpaud_init_snd_card(struct dcp_audio *dcpaud)
- 	cpriv->dcp_dev = get_device(dcpaud->dcp_dev);
- 	cpriv->dma_dev = get_device(dcpaud->dma_dev);
- 	dcpaud->card->private_free = dcpaud_card_free;
-+	WRITE_ONCE(dcpaud->card_live, true);
- 
- 	dcpaud_set_card_names(dcpaud);
- 
-@@ -2576,6 +2586,17 @@ static int dcpaud_bind(struct device *dev)
- 		}
- 	}
- 
-+	/*
-+	 * The card of an earlier bind is still open (dcpaud_unbind() does not
-+	 * wait for its last close). Its stream and a new card's would share
-+	 * the void buffer, the DMA channel and the runtime state.
-+	 */
-+	if (READ_ONCE(dcpaud->card_live)) {
-+		dev_warn(dev, "previous sound card still open, no new one\n");
-+		ret = -EBUSY;
-+		goto rpm_put;
-+	}
-+
- 	ret = dcpaud_lookup_devices(dev, dcpaud, &dcp_pdev, &dma_pdev);
- 	if (ret)
- 		goto rpm_put;
 diff --git a/drivers/gpu/drm/apple/dcp-link.h b/drivers/gpu/drm/apple/dcp-link.h
 index 5dff91d..4c351ec 100644
 --- a/drivers/gpu/drm/apple/dcp-link.h
@@ -445,10 +368,10 @@ index 5dff91d..4c351ec 100644
  	view->total_size = total_size;
  	view->input = header + 1;
 diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
-index 732da93..bf1bda9 100644
+index 0bd8e74..d727f02 100644
 --- a/drivers/gpu/drm/apple/dcp.c
 +++ b/drivers/gpu/drm/apple/dcp.c
-@@ -12331,11 +12331,17 @@ static void dcp_platform_remove(struct platform_device *pdev)
+@@ -12566,11 +12566,17 @@ static void dcp_platform_remove(struct platform_device *pdev)
  #endif
  		dcp_ext_hold_unregister(dcp);
  		dcp_ext_release(dcp);
@@ -472,10 +395,10 @@ index 732da93..bf1bda9 100644
  		if (system_state == SYSTEM_RUNNING && dcp->sleep_host_stop &&
  		    dcp->dpms_powered_off)
 diff --git a/drivers/gpu/drm/apple/iomfb.c b/drivers/gpu/drm/apple/iomfb.c
-index 29f4ccc..5e3e97b 100644
+index 4f96ae8..73b69a9 100644
 --- a/drivers/gpu/drm/apple/iomfb.c
 +++ b/drivers/gpu/drm/apple/iomfb.c
-@@ -3160,8 +3160,10 @@ static int dcp_push_context(struct apple_dcp *dcp, enum dcp_context_id context,
+@@ -3236,8 +3236,10 @@ static int dcp_push_context(struct apple_dcp *dcp, enum dcp_context_id context,
  	 * power-off) otherwise stacks up its unanswered calls until that
  	 * happens. Without the queue the call is refused and nothing else
  	 * changes: its caller times out as it does for any unanswered call.
@@ -487,7 +410,7 @@ index 29f4ccc..5e3e97b 100644
  	    (u64)sizeof(header) + in_len + out_len > 0x8000 ||
  	    dcp_packet_start(ch, ch->depth) >
  		0x8000 - ALIGN(sizeof(header) + in_len + out_len,
-@@ -4486,6 +4488,17 @@ static void dcpep_got_msg(struct apple_dcp *dcp, u64 message)
+@@ -4581,6 +4583,17 @@ static void dcpep_got_msg(struct apple_dcp *dcp, u64 message)
  		return;
  	}
  
@@ -505,7 +428,7 @@ index 29f4ccc..5e3e97b 100644
  	data = dcp->shmem + channel_offset + offset;
  	if (dcp_is_ext26(dcp))
  		dma_rmb();
-@@ -10347,6 +10360,7 @@ int iomfb_start_rtkit(struct apple_dcp *dcp)
+@@ -10539,6 +10552,7 @@ int iomfb_start_rtkit(struct apple_dcp *dcp)
  
  	dcp->shmem = dma_alloc_coherent(dcp->dev, DCP_SHMEM_SIZE, &shmem_iova,
  					GFP_KERNEL);
@@ -514,7 +437,7 @@ index 29f4ccc..5e3e97b 100644
  		return -ENOMEM;
  	dcp->shmem_iova = shmem_iova;
 diff --git a/drivers/gpu/drm/apple/iomfb_h17p.c b/drivers/gpu/drm/apple/iomfb_h17p.c
-index cf72d12..95a7d87 100644
+index 78fe661..03c6930 100644
 --- a/drivers/gpu/drm/apple/iomfb_h17p.c
 +++ b/drivers/gpu/drm/apple/iomfb_h17p.c
 @@ -1034,16 +1034,19 @@ static int ext26_open_client(struct apple_dcp *dcp)
@@ -540,10 +463,10 @@ index cf72d12..95a7d87 100644
  }
  
 diff --git a/drivers/gpu/drm/apple/iomfb_template.c b/drivers/gpu/drm/apple/iomfb_template.c
-index ca1a4b1..b385f24 100644
+index 499e0e0..7191804 100644
 --- a/drivers/gpu/drm/apple/iomfb_template.c
 +++ b/drivers/gpu/drm/apple/iomfb_template.c
-@@ -1397,11 +1397,47 @@ static void dcpep_cb_swap_complete(struct apple_dcp *dcp,
+@@ -1400,11 +1400,47 @@ static void dcpep_cb_swap_complete(struct apple_dcp *dcp,
  	dcp_swap_complete_id(dcp, resp->swap_id, shown);
  }
  
@@ -592,7 +515,7 @@ index ca1a4b1..b385f24 100644
  }
  
  static bool iomfbep_cb_match_pmu_service(struct apple_dcp *dcp, int tag, void *out, void *in)
-@@ -1409,7 +1445,7 @@ static bool iomfbep_cb_match_pmu_service(struct apple_dcp *dcp, int tag, void *o
+@@ -1412,7 +1448,7 @@ static bool iomfbep_cb_match_pmu_service(struct apple_dcp *dcp, int tag, void *o
  	trace_iomfb_callback(dcp, tag, __func__);
  	iomfb_a358_vi_set_temperature_hint(dcp, false,
  					   complete_vi_set_temperature_hint,
@@ -601,7 +524,7 @@ index ca1a4b1..b385f24 100644
  
  	// return false for deferred ACK
  	return false;
-@@ -1437,13 +1473,15 @@ static_assert(sizeof(struct dcp_h17p_dfb_surface_req) == 0x230);
+@@ -1440,13 +1476,15 @@ static_assert(sizeof(struct dcp_h17p_dfb_surface_req) == 0x230);
  DCP_THUNK_INOUT(dcp_register_dfb_surface, dcpep_register_dfb_surface,
  		struct dcp_h17p_dfb_surface_req, u32);
  
@@ -621,7 +544,7 @@ index ca1a4b1..b385f24 100644
  }
  
  /*
-@@ -1481,12 +1519,15 @@ static void __maybe_unused dcp_fill_dfb_surface(struct apple_dcp *dcp, u8 *s)
+@@ -1484,12 +1522,15 @@ static void __maybe_unused dcp_fill_dfb_surface(struct apple_dcp *dcp, u8 *s)
  static void complete_dfb_surface(struct apple_dcp *dcp, void *out, void *cookie)
  {
  #if (DCP_FW_H17(DCP_FW_VER) && DCP_FW_VER >= DCP_FW_VERSION(27, 0, 0))
@@ -641,7 +564,7 @@ index ca1a4b1..b385f24 100644
  #endif
  }
  
-@@ -1551,7 +1592,7 @@ static bool iomfbep_cb_create_dfb_surface(struct apple_dcp *dcp, int tag,
+@@ -1554,7 +1595,7 @@ static bool iomfbep_cb_create_dfb_surface(struct apple_dcp *dcp, int tag,
  	dcp_fill_dfb_surface(dcp, req->surface);
  #endif
  
@@ -650,7 +573,7 @@ index ca1a4b1..b385f24 100644
  	kfree(req);
  
  	return false;
-@@ -1560,13 +1601,15 @@ static bool iomfbep_cb_create_dfb_surface(struct apple_dcp *dcp, int tag,
+@@ -1563,13 +1604,15 @@ static bool iomfbep_cb_create_dfb_surface(struct apple_dcp *dcp, int tag,
  
  static void complete_pmu_service_matched(struct apple_dcp *dcp, void *out, void *cookie)
  {
@@ -669,7 +592,7 @@ index ca1a4b1..b385f24 100644
  }
  
  static bool iomfbep_cb_match_pmu_service_2(struct apple_dcp *dcp, int tag, void *out, void *in)
-@@ -1582,13 +1625,15 @@ static bool iomfbep_cb_match_pmu_service_2(struct apple_dcp *dcp, int tag, void
+@@ -1585,13 +1628,15 @@ static bool iomfbep_cb_match_pmu_service_2(struct apple_dcp *dcp, int tag, void
  
  static void complete_backlight_service_matched(struct apple_dcp *dcp, void *out, void *cookie)
  {
@@ -688,7 +611,7 @@ index ca1a4b1..b385f24 100644
  }
  
  static bool iomfbep_cb_match_backlight_service(struct apple_dcp *dcp, int tag, void *out, void *in)
-@@ -2307,12 +2352,14 @@ static u8 dcpep_cb_prop_end(struct apple_dcp *dcp,
+@@ -2310,12 +2355,14 @@ static u8 dcpep_cb_prop_end(struct apple_dcp *dcp,
  /* Boot sequence */
  static void boot_done(struct apple_dcp *dcp, void *out, void *cookie)
  {
@@ -706,7 +629,7 @@ index ca1a4b1..b385f24 100644
  }
  
  static void boot_5b(struct apple_dcp *dcp, void *out, void *cookie)
-@@ -2401,12 +2448,15 @@ static void boot_1_10(struct apple_dcp *dcp, void *out, void *cookie)
+@@ -2404,12 +2451,15 @@ static void boot_1_10(struct apple_dcp *dcp, void *out, void *cookie)
  
  	if (dim.width > 16384 || dim.height > 16384
  	   ) {
@@ -725,7 +648,7 @@ index ca1a4b1..b385f24 100644
  		return;
  	}
  
-@@ -2421,12 +2471,15 @@ static void boot_1_10(struct apple_dcp *dcp, void *out, void *cookie)
+@@ -2424,12 +2474,15 @@ static void boot_1_10(struct apple_dcp *dcp, void *out, void *cookie)
  	 */
  	memcpy(&dim, out, sizeof(dim));
  	if (!dim.width || !dim.height || dim.width > 16384 || dim.height > 16384) {
@@ -744,7 +667,7 @@ index ca1a4b1..b385f24 100644
  		return;
  	}
  	dev_dbg(dcp->dev, "default framebuffer dimensions %ux%u\n",
-@@ -2511,11 +2564,13 @@ static void boot_1_5(struct apple_dcp *dcp, void *out, void *cookie)
+@@ -2514,11 +2567,13 @@ static void boot_1_5(struct apple_dcp *dcp, void *out, void *cookie)
  #if DCP_FW_H17(DCP_FW_VER)
  static void d000_done(struct apple_dcp *dcp, void *out, void *cookie)
  {
@@ -761,7 +684,7 @@ index ca1a4b1..b385f24 100644
  }
  
  /*
-@@ -2525,7 +2580,7 @@ static void d000_done(struct apple_dcp *dcp, void *out, void *cookie)
+@@ -2528,7 +2583,7 @@ static void d000_done(struct apple_dcp *dcp, void *out, void *cookie)
  static bool dcpep_cb_d000_h17p(struct apple_dcp *dcp, int tag, void *out, void *in)
  {
  	trace_iomfb_callback(dcp, tag, __func__);
@@ -856,88 +779,10 @@ index 44473ec..5d14901 100644
      fn tvb_use_from_fence_status() {
          assert_eq!(TvbUse::from_status(0, false), Pending);
 diff --git a/drivers/hid/dockchannel-hid/dockchannel-hid.c b/drivers/hid/dockchannel-hid/dockchannel-hid.c
-index ef48d0d..57dd93a 100644
+index 78b5e61..7a31a3e 100644
 --- a/drivers/hid/dockchannel-hid/dockchannel-hid.c
 +++ b/drivers/hid/dockchannel-hid/dockchannel-hid.c
-@@ -198,6 +198,11 @@ struct dchid_iface {
- 	size_t hid_desc_len;
- 	u8 *pad;	/* full-size report buffer, set when Report Size is clamped */
- 
-+	/* Firmware upload buffer, kept for the device and reused by a later start. */
-+	void *fw_buf;
-+	dma_addr_t fw_buf_dma;
-+	size_t fw_buf_size;
-+
- 	struct gpio_desc *gpio;
- 	/*
- 	 * The MTP of the K114 boards announces several GPIOs per interface
-@@ -936,13 +941,25 @@ static int dchid_send_firmware(struct dchid_iface *iface, void *firmware, size_t
- 		.size = size,
- 	};
- 	dma_addr_t addr;
--	void *buf = dmam_alloc_coherent(iface->dchid->dev, size, &addr, GFP_KERNEL);
-+	void *buf;
- 
--	if (IS_ERR_OR_NULL(buf))
--		return buf ? PTR_ERR(buf) : -ENOMEM;
-+	/* A retried start reuses the buffer instead of allocating another. */
-+	if (iface->fw_buf && iface->fw_buf_size != size) {
-+		dmam_free_coherent(iface->dchid->dev, iface->fw_buf_size,
-+				   iface->fw_buf, iface->fw_buf_dma);
-+		iface->fw_buf = NULL;
-+	}
-+	if (!iface->fw_buf) {
-+		buf = dmam_alloc_coherent(iface->dchid->dev, size, &addr, GFP_KERNEL);
-+		if (IS_ERR_OR_NULL(buf))
-+			return buf ? PTR_ERR(buf) : -ENOMEM;
-+		iface->fw_buf = buf;
-+		iface->fw_buf_dma = addr;
-+		iface->fw_buf_size = size;
-+	}
- 
--	msg.addr = addr;
--	memcpy(buf, firmware, size);
-+	msg.addr = iface->fw_buf_dma;
-+	memcpy(iface->fw_buf, firmware, size);
- 	wmb();
- 
- 	return dchid_comm_cmd(iface->dchid, &msg, sizeof(msg));
-@@ -987,8 +1004,9 @@ static int dchid_get_firmware(struct dchid_iface *iface, void **firmware, size_t
- 		goto done;
- 	}
- 
--	fw_data = devm_kmemdup(iface->dchid->dev, fw->data + hdr->hdr_length,
--			       hdr->data_length, GFP_KERNEL);
-+	/* Freed by the caller once the firmware has been sent. */
-+	fw_data = kmemdup(fw->data + hdr->hdr_length, hdr->data_length,
-+			  GFP_KERNEL);
- 	if (!fw_data) {
- 		ret = -ENOMEM;
- 		goto done;
-@@ -1076,7 +1094,7 @@ static int dchid_request_gpio(struct dchid_iface *iface)
- 
- static int dchid_start_interface(struct dchid_iface *iface)
- {
--	void *fw;
-+	void *fw = NULL;
- 	size_t size;
- 	bool own_lines;
- 	int ret;
-@@ -1209,11 +1227,13 @@ static int dchid_start_interface(struct dchid_iface *iface)
- 
- 	if (own_lines)
- 		WRITE_ONCE(iface->dchid->slow_fw_loading, false);
-+	kfree(fw);
- 	return 0;
- 
- err:
- 	if (own_lines)
- 		WRITE_ONCE(iface->dchid->slow_fw_loading, false);
-+	kfree(fw);
- 	iface->starting = false;
- 	return ret;
- }
-@@ -1563,7 +1583,7 @@ static void dchid_handle_ready(struct dockchannel_hid *dchid, void *data, size_t
+@@ -1631,7 +1631,7 @@ static void dchid_handle_ready(struct dockchannel_hid *dchid, void *data, size_t
  	if (!strcmp(iface->name, "stm")) {
  		ret = dchid_get_report_cmd(iface, STM_REPORT_ID, &dchid->device_id,
  					   sizeof(dchid->device_id));
@@ -947,10 +792,10 @@ index ef48d0d..57dd93a 100644
  			/* Fake it and keep going. Things might still work... */
  			memset(&dchid->device_id, 0, sizeof(dchid->device_id));
 diff --git a/drivers/iommu/dma-iommu.c b/drivers/iommu/dma-iommu.c
-index a6455b9..1a9ddd3 100644
+index 896e5a1..610cfb5 100644
 --- a/drivers/iommu/dma-iommu.c
 +++ b/drivers/iommu/dma-iommu.c
-@@ -1715,7 +1715,7 @@ int iommu_dma_mmap(struct device *dev, struct vm_area_struct *vma,
+@@ -1736,7 +1736,7 @@ int iommu_dma_mmap(struct device *dev, struct vm_area_struct *vma,
  	if (dma_mmap_from_dev_coherent(dev, vma, cpu_addr, size, &ret))
  		return ret;
  
@@ -959,7 +804,7 @@ index a6455b9..1a9ddd3 100644
  		return -ENXIO;
  
  	if (is_vmalloc_addr(cpu_addr)) {
-@@ -1728,9 +1728,10 @@ int iommu_dma_mmap(struct device *dev, struct vm_area_struct *vma,
+@@ -1749,9 +1749,10 @@ int iommu_dma_mmap(struct device *dev, struct vm_area_struct *vma,
  		pfn = page_to_pfn(virt_to_page(cpu_addr));
  	}
  
@@ -1169,7 +1014,7 @@ index 96facd0..c76930e 100644
  		struct pci_dev *fn = pci_get_slot(c->pdev->bus,
  						  PCI_DEVFN(PCI_SLOT(c->pdev->devfn), i));
 diff --git a/drivers/net/wireless/apple/centauri/centauri_wifi.c b/drivers/net/wireless/apple/centauri/centauri_wifi.c
-index b9e9db2..1a9b3fe 100644
+index f98f5ca..f3140f1 100644
 --- a/drivers/net/wireless/apple/centauri/centauri_wifi.c
 +++ b/drivers/net/wireless/apple/centauri/centauri_wifi.c
 @@ -39,6 +39,12 @@
@@ -1455,7 +1300,7 @@ index b9e9db2..1a9b3fe 100644
  }
  
 diff --git a/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c b/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c
-index 642cec4..ae60c81 100644
+index 2dfe7d8..aea370b 100644
 --- a/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c
 +++ b/drivers/net/wireless/apple/centauri/t6050/centauri_wifi.c
 @@ -40,6 +40,12 @@
@@ -1639,10 +1484,10 @@ index 642cec4..ae60c81 100644
  		dev_consume_skb_any(skb);
  		post = next;
 diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
-index c5abe53..4190b65 100644
+index c42fc34..0250df0 100644
 --- a/drivers/nvme/host/apple.c
 +++ b/drivers/nvme/host/apple.c
-@@ -1869,8 +1869,10 @@ static bool apple_nvme_delayed_flush(struct apple_nvme *anv, struct nvme_ns *ns,
+@@ -1873,8 +1873,10 @@ static bool apple_nvme_delayed_flush(struct apple_nvme *anv, struct nvme_ns *ns,
  	 * A flush completion is a persistence boundary for the filesystem.
  	 * Post-M4 internal-root storage must submit it to the controller and
  	 * wait for its completion, even when the legacy grace period is set.
@@ -1654,7 +1499,7 @@ index c5abe53..4190b65 100644
  	    !anv->flush_interval || req_op(req) != REQ_OP_FLUSH)
  		return false;
  	if (delayed_work_pending(&anv->flush_dwork))
-@@ -3319,12 +3321,27 @@ static const struct nvme_ctrl_ops nvme_ctrl_ops = {
+@@ -3408,12 +3410,27 @@ static const struct nvme_ctrl_ops nvme_ctrl_ops = {
  	.get_virt_boundary = nvme_get_virt_boundary,
  };
  
@@ -1684,7 +1529,7 @@ index c5abe53..4190b65 100644
  	nvme_put_ctrl(&anv->ctrl);
  }
  
-@@ -4010,7 +4027,16 @@ static void apple_nvme_remove(struct platform_device *pdev)
+@@ -4099,7 +4116,16 @@ static void apple_nvme_remove(struct platform_device *pdev)
  	cancel_work_sync(&anv->recovery_work);
  	cancel_work_sync(&anv->ctrl.reset_work);
  	nvme_stop_ctrl(&anv->ctrl);
@@ -1702,7 +1547,7 @@ index c5abe53..4190b65 100644
  	nvme_remove_namespaces(&anv->ctrl);
  	hrtimer_cancel(&anv->late_cqe_timer);
  	/* A quarantined controller keeps everything it may still DMA into. */
-@@ -4377,8 +4403,12 @@ static int apple_nvme_suspend(struct device *dev)
+@@ -4468,8 +4494,12 @@ static int apple_nvme_suspend(struct device *dev)
  		return apple_nvme_m5_prepare(anv);
  
  	if (anv->hw->needs_ioq_registers) {
@@ -1717,7 +1562,7 @@ index c5abe53..4190b65 100644
  		anv->sleep_stop = apple_nvme_sleep_wanted(anv);
  		anv->s2idle_power_off = false;
  		s2idle_pwroff = !anv->sleep_stop && apple_nvme_s2idle_power_off_wanted(anv);
-@@ -4461,9 +4491,22 @@ static int apple_nvme_suspend(struct device *dev)
+@@ -4552,9 +4582,22 @@ static int apple_nvme_suspend(struct device *dev)
  			ret = apple_rtkit_idle(anv->rtk);
  			if (ret) {
  				dev_err(dev, "ANS warm idle failed: %d\n", ret);
@@ -1744,10 +1589,10 @@ index c5abe53..4190b65 100644
  			}
  			writel(0, anv->mmio_coproc + APPLE_ANS_COPROC_CPU_CONTROL);
 diff --git a/drivers/phy/apple/atc.c b/drivers/phy/apple/atc.c
-index bbee9ec..a8a235f 100644
+index c177b06..42252d5 100644
 --- a/drivers/phy/apple/atc.c
 +++ b/drivers/phy/apple/atc.c
-@@ -8562,7 +8562,7 @@ static int atcphy_load_dp_banks(struct apple_atcphy *atcphy)
+@@ -8560,7 +8560,7 @@ static int atcphy_load_dp_banks(struct apple_atcphy *atcphy)
  {
  	struct apple_tunable *lioa, *common;
  
@@ -1756,7 +1601,7 @@ index bbee9ec..a8a235f 100644
  		atcphy->dp_tunables = false;
  		return 0;
  	}
-@@ -9084,7 +9084,8 @@ static int atcphy_probe_sleep_power(struct apple_atcphy *atcphy)
+@@ -9082,7 +9082,8 @@ static int atcphy_probe_sleep_power(struct apple_atcphy *atcphy)
  		return ret;
  	for (i = 0; i < n; i += 2)
  		if (atcphy->bridge_gate[i] % 4 ||
@@ -1767,10 +1612,10 @@ index bbee9ec..a8a235f 100644
  					     atcphy->bridge_gate[i]);
  	atcphy->bridge_count = n / 2;
 diff --git a/kernel/dma/coherent.c b/kernel/dma/coherent.c
-index 4d02668..9a50a83 100644
+index ac62b6b..7f12cdf 100644
 --- a/kernel/dma/coherent.c
 +++ b/kernel/dma/coherent.c
-@@ -239,15 +239,15 @@ static int __dma_mmap_from_coherent(struct dma_coherent_mem *mem,
+@@ -240,15 +240,15 @@ static int __dma_mmap_from_coherent(struct dma_coherent_mem *mem,
  		const pgoff_t pgoff_start = vma_start_pgoff(vma);
  		const pgoff_t pgoff_end = vma_end_pgoff(vma);
  		int start = (vaddr - mem->virt_base) >> PAGE_SHIFT;
@@ -1791,10 +1636,10 @@ index 4d02668..9a50a83 100644
  		return 1;
  	}
 diff --git a/kernel/dma/direct.c b/kernel/dma/direct.c
-index a9d7da8..9de164e 100644
+index c81c778..40d05a5 100644
 --- a/kernel/dma/direct.c
 +++ b/kernel/dma/direct.c
-@@ -642,7 +642,6 @@ int dma_direct_mmap(struct device *dev, struct vm_area_struct *vma,
+@@ -658,7 +658,6 @@ int dma_direct_mmap(struct device *dev, struct vm_area_struct *vma,
  		void *cpu_addr, dma_addr_t dma_addr, size_t size,
  		unsigned long attrs)
  {
@@ -1802,7 +1647,7 @@ index a9d7da8..9de164e 100644
  	unsigned long count = PAGE_ALIGN(size) >> PAGE_SHIFT;
  	unsigned long pfn = PHYS_PFN(dma_to_phys(dev, dma_addr));
  	const pgoff_t pgoff_start = vma_start_pgoff(vma);
-@@ -661,8 +660,9 @@ int dma_direct_mmap(struct device *dev, struct vm_area_struct *vma,
+@@ -677,8 +676,9 @@ int dma_direct_mmap(struct device *dev, struct vm_area_struct *vma,
  
  	if (pgoff_start >= count || pgoff_end > count)
  		return -ENXIO;
@@ -1815,7 +1660,7 @@ index a9d7da8..9de164e 100644
  
  dma_addr_t dma_direct_map_phys(struct device *dev, phys_addr_t phys,
 diff --git a/kernel/dma/mapping.c b/kernel/dma/mapping.c
-index 18be108..467f07e 100644
+index 1e2c2fa..b655b35 100644
 --- a/kernel/dma/mapping.c
 +++ b/kernel/dma/mapping.c
 @@ -795,9 +795,11 @@ int dma_mmap_pages(struct device *dev, struct vm_area_struct *vma,
@@ -1834,7 +1679,7 @@ index 18be108..467f07e 100644
  EXPORT_SYMBOL_GPL(dma_mmap_pages);
  
 diff --git a/kernel/dma/ops_helpers.c b/kernel/dma/ops_helpers.c
-index 6b5f920..b945220 100644
+index 5cdf3f6..bc0dbe3 100644
 --- a/kernel/dma/ops_helpers.c
 +++ b/kernel/dma/ops_helpers.c
 @@ -37,7 +37,6 @@ int dma_common_mmap(struct device *dev, struct vm_area_struct *vma,
@@ -1863,10 +1708,10 @@ index 6b5f920..b945220 100644
  	return -ENXIO;
  #endif /* CONFIG_MMU */
 diff --git a/mm/memory.c b/mm/memory.c
-index 95eaf71..e5abdc9 100644
+index 24905ba..74adfd2 100644
 --- a/mm/memory.c
 +++ b/mm/memory.c
-@@ -3834,6 +3834,9 @@ static int remap_pfn_range_internal(struct vm_area_struct *vma, unsigned long ad
+@@ -3928,6 +3928,9 @@ static int remap_pfn_range_internal(struct vm_area_struct *vma, unsigned long ad
  
  	if (WARN_ON_ONCE(!IS_ALIGNED(addr, mm_page_size(mm))))
  		return -EINVAL;
@@ -1877,10 +1722,19 @@ index 95eaf71..e5abdc9 100644
  	VM_WARN_ON_ONCE(!vma_test_all_mask(vma, VMA_REMAP_FLAGS));
  
 diff --git a/mm/util.c b/mm/util.c
-index 2c123a9..38311e6 100644
+index e5cb77f..404fa88 100644
 --- a/mm/util.c
 +++ b/mm/util.c
-@@ -1495,7 +1495,7 @@ static int mmap_action_finish(struct vm_area_struct *vma,
+@@ -1561,7 +1561,7 @@ static int call_vma_mapped(struct vm_area_struct *vma)
+ static void compat_mmap_action_abort(struct vm_area_struct *vma)
+ {
+ #ifdef CONFIG_MMU
+-	zap_vma_range(vma, vma->vm_start, vma_pages(vma) << PAGE_SHIFT);
++	zap_vma_range(vma, vma->vm_start, vma->vm_end - vma->vm_start);
+ #endif
+ 	vma_close(vma);
+ }
+@@ -1590,7 +1590,7 @@ static int mmap_action_finish(struct vm_area_struct *vma,
  	 * only clear the newly allocated VMA, since this function is only
  	 * invoked if we do NOT merge, so we only clean up the VMA we created.
  	 */
@@ -1890,7 +1744,7 @@ index 2c123a9..38311e6 100644
  
  	return action->error_override ?: err;
 diff --git a/rust/kernel/drm/gem/mod.rs b/rust/kernel/drm/gem/mod.rs
-index eb6ab79..a0735f6 100644
+index 4cbb61b..0923872 100644
 --- a/rust/kernel/drm/gem/mod.rs
 +++ b/rust/kernel/drm/gem/mod.rs
 @@ -130,8 +130,8 @@ pub trait DriverObject: Sync + Send + Sized + 'static {
@@ -1905,10 +1759,10 @@ index eb6ab79..a0735f6 100644
      /// The shmem helpers build the driver data of such an object from these arguments. If the
      /// core then fails to initialize the object, it frees it without dropping the driver data.
 diff --git a/rust/kernel/drm/gem/shmem.rs b/rust/kernel/drm/gem/shmem.rs
-index ed8dad9..5e08d98 100644
+index 4957731..8aad370 100644
 --- a/rust/kernel/drm/gem/shmem.rs
 +++ b/rust/kernel/drm/gem/shmem.rs
-@@ -573,7 +573,7 @@ impl<T: DriverObject> Object<T> {
+@@ -572,7 +572,7 @@ impl<T: DriverObject> Object<T> {
      }
  
      /// `gem_create_object` callback, for the objects the DRM core allocates on the driver's
@@ -1917,7 +1771,7 @@ index ed8dad9..5e08d98 100644
      ///
      /// Every GEM object of the driver is taken to be an `Object<T>`, these included, so build one
      /// with the driver data from [`DriverObject::core_object_args`].
-@@ -821,7 +821,7 @@ impl<T: DriverObject> driver::AllocImpl for Object<T> {
+@@ -820,7 +820,7 @@ impl<T: DriverObject> driver::AllocImpl for Object<T> {
          prime_handle_to_fd: None,
          prime_fd_to_handle: None,
          gem_prime_import: None,
@@ -1926,7 +1780,7 @@ index ed8dad9..5e08d98 100644
          // would be bare `drm_gem_shmem_object`s, which every handle lookup still treats as an
          // `Object<T>`: offer them only to drivers that can allocate the whole object.
          gem_prime_import_sg_table: if T::HAS_CORE_OBJECT_ARGS {
-@@ -829,11 +829,10 @@ impl<T: DriverObject> driver::AllocImpl for Object<T> {
+@@ -828,11 +828,10 @@ impl<T: DriverObject> driver::AllocImpl for Object<T> {
          } else {
              None
          },

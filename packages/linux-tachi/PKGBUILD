@@ -7,22 +7,22 @@
 # This repository pins the shared Aurora kernel, configuration and DTBs.
 # Source/build validation is separate from device installation qualification.
 
-_auroraver=7.3.0
-_aurorarel=1
-pkgrel=84.1
+_auroraver=7.4.0
+_aurorarel=2
+pkgrel=1.1
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
 # the PR's attached qualification evidence before channel publication.
-_commit=5d87fa79150ac61d161df0f5e2408d04d9a296c8
-_sha256=a667e46b2acb0f55e4c8484329d8f2773e5e3716bc3f0cdea3d3884f42ffd2b6
+_commit=f4f752fa2407b062dbf867f2145dc702fbfcb73d
+_sha256=b361a9868e253962125ab30f648d367f6d06ab7e9abc48ade59c62a247ecbd33
 
 # APFS (aurora-silicon/apfs kmod/) is built with this kernel and installed
 # with its modules, so modules_install signs it with this build's key and
 # 'modprobe apfs' works on a stock install. A module built against the headers
 # later would not carry that signature. Move the pin with the apfs repository.
-_apfs_commit=ceffd9e0f3ac4c07498fd773531749d392705839
-_apfs_sha256=138bf3b1863b1ee7ff0784f17e573d1835533027404510cd8df4a3a700170017
+_apfs_commit=6e6ed42a57e3c72647782b9502f7bd0a9df3825e
+_apfs_sha256=56fb3044e7facc7cc454b0f99ebc753dcf9751be2c3565bd1a6b537197bbea4e
 
 # 1 with a kernel pin whose configuration resolves CONFIG_ARM64_CTXR_EXECMEM=y
 # (aurora-silicon/linux#985), which keeps every kernel code page inside the
@@ -76,18 +76,10 @@ source=(validate-config.py "linux-${_commit}.tar.gz::https://codeload.github.com
         "0001-bore-cachy-aurora.patch"
         "0002-loop-writeback-only-dio.patch"
         "0003-tachi-audit-fixes.patch"
-        "0004-sched-sis-util-small-llc.patch"
-        "0005-tls-dirty-wrap-cve-2026-145930.patch"
-        "0006-tcp-reuseport-port-hijack.patch"
-        "0007-netfilter-ipv6-nexthdr-firewall-bypass.patch"
         "0008-tcp-bbr3.patch"
         "0009-zram-cachyos.patch"
-        "0010-sched-eevdf-short-slice.patch"
         "0011-cachyos-readahead-evdev.patch"
         "0012-adios-io-scheduler.patch"
-        "0013-apple-sme-off-by-default.patch"
-        "0014-drm-apple-h17p-external-scanout.patch"
-        "0015-apple-wake-reasons-sleep-ssps.patch"
         "tachi_clut224.ppm"
         "tachi.config")
 sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
@@ -99,21 +91,13 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             '26293576b6b9091cc8a725a85326b945f32fc87127878c8704d2f3927d58bd69'
             '85455ba75cdbb6ffbe90871154100f1d2bc271ec18071b5b98acf5bc7b1ec6b6'
             '4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865'
-            'e36dd336854d4408658337184532150ec77f54ac84f91539facccbd10208919e'
+            '43825074fab033d4282a532ab5c4537068bbff3594de12a16d9ac78bb5784e76'
             '04c42ff383daad13e178c8862934777b1538b235d40e7c86a61f67099516c943'
-            '3a4d38f57e82215ad75b6f5b6788b1c5679a06beef764486ca4184dff09ccf67'
-            'b5d5e0ad26fa8347531b24f6d147b0b457e1eb4da701b829f204cd99e2b11776'
-            '255fa65885718d3b74e2c574853563fc09af8c34132f3fc23ee25b17ed7b55a4'
-            '55e345a7754fa357f4a1b85a3fbec34ae5d0537918993710586f4c108e0ea2ae'
-            'f0dd2663729ed57287a04c8db6376156f7b300082621209ba4a90b19d2f77614'
-            'ad62bf7490337df7fb5fae101b4a8db990b3a94717060da69c13d1d761cd6dfd'
-            'c41dd93fe28a1f4ec963b6eac4be32e00fc56935cc335acff2f6a911b65bd3cf'
-            '0f6b99539ff417d3f2803c10481b964fffa7b75bcce6f9fdbdd02761c26dc3cf'
+            '931da61186e64b62d4e3ca003a292344ab2cb8b1800981a4c5e5a20ff756353e'
+            '471f879dba97756564951b2b4bf907a5b008d4c0f3586dc0b71206639a6985b0'
+            '60aadd68351cc00ff8e6934a1ff589adfdaf8f2afd448b7e19ee447af8daacf2'
             '2ba7346af7899af0355d47deabca080bfeb62ae3f82212479a49ada91ea9e9e7'
             '539cecaad9a97c889b63849e4157511ba486e080dad67f520a117fc22c9ac8db'
-            '4f327694df87828d20f127be6ce38a604c69f231b03a90cdc09055d755ba7c3a'
-            'ef01951270ade9568c99a8c1df00ae2399d35d64535e1d79093209cc73edcf9b'
-            '8fbc2eaa600d47797a170f6cafe7ea7e4d9a426b591594a015164f634c1c29e5'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
             'abbc1b1ee0c909bbe0bd01b811776430c11e0feba786fcf2806ff2fa93d569d9')
 

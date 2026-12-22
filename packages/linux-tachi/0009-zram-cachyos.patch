@@ -1,27 +1,29 @@
-Tachi: newer zram from CachyOS's 7.3/zram branch (Sergey Senozhatsky's
+Tachi: newer zram from CachyOS's 7.4/zram branch (Sergey Senozhatsky's
 upstream zram series and fixes): separate read and write compression
 streams, shared decompression streams, bounce buffers for objects that
 span pages, a single recompression context, and zstd/lz4 allocation and
 dictionary fixes.
 
 Squashed from CachyOS's kernel tree (github.com/CachyOS/linux), commits:
-  zram: fix idle age_sec underflow in idle_store() (Hao Jia)
-  zram: remove unreachable kernel_read_file_from_path() return check (Sergey Senozhatsky)
-  zram: convert to SG-list zsmalloc object read API (Sergey Senozhatsky)
-  zram: fix short reads from block_state (Pooyan Azad)
   zram: prefix backends printk-s (Sergey Senozhatsky)
   zram: remove debugfs entry on init failure (Sergey Senozhatsky)
+  zram: reset writeback state in zram_reset_device() (Sergey Senozhatsky)
+  zram: move mark_slot_accessed() under existing slot lock sections (Sergey Senozhatsky)
+  zram: remove stale WARN_ON() from zram_read_page() (Sergey Senozhatsky)
   zram: zstd: do not allocate empty C/D-dictionaries (Sergey Senozhatsky)
   zram: lz4hc: pre-initialize dictionary stream in setup_params (Sergey Senozhatsky)
   zram: lz4: use LZ4_decompress_safe_usingDict() (Sergey Senozhatsky)
   zram: lz4hc: use LZ4_decompress_safe_usingDict() (Sergey Senozhatsky)
   zram: zstd: do not use kvzalloc() for zstd allocations (Sergey Senozhatsky)
-  zram: reset writeback state in zram_reset_device() (Sergey Senozhatsky)
   zram: split zcomp into separate R/W streams (Sergey Senozhatsky)
   zram: introduce shared decompression streams (Sergey Senozhatsky)
   zram: allocate bounce buffer for spanning objects (Sergey Senozhatsky)
   zram: borrow idle decompression streams in exclusive mode (Sergey Senozhatsky)
   zram: use a singleton compression context for recompression (Sergey Senozhatsky)
+  zram: fix quadratic writeback bitmap search (Sergey Senozhatsky)
+  zram: lz4/lz4hc: accept dictionaries of more than 64 KiB (Josef Bacik)
+
+Base: aurora-silicon/linux f4f752fa2407b062dbf867f2145dc702fbfcb73d
 
 diff --git a/drivers/block/zram/backend_842.c b/drivers/block/zram/backend_842.c
 index 3846a04..f911cd1 100644
@@ -223,10 +225,10 @@ index f71b11b..5ffdaf8 100644
  	.release_params	= deflate_release_params,
  	.name		= "deflate",
 diff --git a/drivers/block/zram/backend_lz4.c b/drivers/block/zram/backend_lz4.c
-index 1e4ad31..9767482 100644
+index 1e4ad31..bad648c 100644
 --- a/drivers/block/zram/backend_lz4.c
 +++ b/drivers/block/zram/backend_lz4.c
-@@ -1,21 +1,13 @@
+@@ -1,21 +1,14 @@
  // SPDX-License-Identifier: GPL-2.0-or-later
  
 -#define pr_fmt(fmt) "lz4: " fmt
@@ -235,6 +237,7 @@ index 1e4ad31..9767482 100644
  #include <linux/kernel.h>
  #include <linux/lz4.h>
 -#include <linux/slab.h>
++#include <linux/sizes.h>
  #include <linux/vmalloc.h>
  
  #include "backend_lz4.h"
@@ -249,7 +252,7 @@ index 1e4ad31..9767482 100644
  static void lz4_release_params(struct zcomp_params *params)
  {
  	LZ4_stream_t *dict_stream = params->drv_data;
-@@ -24,7 +16,7 @@ static void lz4_release_params(struct zcomp_params *params)
+@@ -24,7 +17,7 @@ static void lz4_release_params(struct zcomp_params *params)
  	if (!dict_stream)
  		return;
  
@@ -258,7 +261,7 @@ index 1e4ad31..9767482 100644
  }
  
  static int lz4_setup_params(struct zcomp_params *params)
-@@ -42,14 +34,13 @@ static int lz4_setup_params(struct zcomp_params *params)
+@@ -42,14 +35,14 @@ static int lz4_setup_params(struct zcomp_params *params)
  	if (!params->dict || !params->dict_sz)
  		return 0;
  
@@ -269,14 +272,16 @@ index 1e4ad31..9767482 100644
  
 -	ret = LZ4_loadDict(dict_stream,
 -			   params->dict, params->dict_sz);
-+	ret = LZ4_loadDict(dict_stream, params->dict, params->dict_sz);
- 	if (ret != params->dict_sz) {
+-	if (ret != params->dict_sz) {
 -		kfree(dict_stream);
++	ret = LZ4_loadDict(dict_stream, params->dict, params->dict_sz);
++	/* Only the last 64 KiB of a dictionary are of use */
++	if (ret != min_t(size_t, params->dict_sz, SZ_64K)) {
 +		vfree(dict_stream);
  		return -EINVAL;
  	}
  	params->drv_data = dict_stream;
-@@ -59,61 +50,32 @@ static int lz4_setup_params(struct zcomp_params *params)
+@@ -59,61 +52,32 @@ static int lz4_setup_params(struct zcomp_params *params)
  
  static void lz4_destroy(struct zcomp_ctx *ctx)
  {
@@ -346,7 +351,7 @@ index 1e4ad31..9767482 100644
  						 req->dst, req->src_len,
  						 req->dst_len, params->level);
  	}
-@@ -126,22 +88,11 @@ static int lz4_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
+@@ -126,22 +90,11 @@ static int lz4_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
  static int lz4_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
  			  struct zcomp_req *req)
  {
@@ -372,7 +377,7 @@ index 1e4ad31..9767482 100644
  	if (ret < 0)
  		return -EINVAL;
  	return 0;
-@@ -150,8 +101,8 @@ static int lz4_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
+@@ -150,8 +103,8 @@ static int lz4_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
  const struct zcomp_ops backend_lz4 = {
  	.compress	= lz4_compress,
  	.decompress	= lz4_decompress,
@@ -384,10 +389,10 @@ index 1e4ad31..9767482 100644
  	.release_params	= lz4_release_params,
  	.name		= "lz4",
 diff --git a/drivers/block/zram/backend_lz4hc.c b/drivers/block/zram/backend_lz4hc.c
-index d8aa01b..2d1364a 100644
+index d8aa01b..5825c8b 100644
 --- a/drivers/block/zram/backend_lz4hc.c
 +++ b/drivers/block/zram/backend_lz4hc.c
-@@ -1,27 +1,29 @@
+@@ -1,27 +1,30 @@
  // SPDX-License-Identifier: GPL-2.0-or-later
  
 -#define pr_fmt(fmt) "lz4hc: " fmt
@@ -396,6 +401,7 @@ index d8aa01b..2d1364a 100644
  #include <linux/kernel.h>
  #include <linux/lz4.h>
 -#include <linux/slab.h>
++#include <linux/sizes.h>
  #include <linux/vmalloc.h>
  
  #include "backend_lz4hc.h"
@@ -426,7 +432,7 @@ index d8aa01b..2d1364a 100644
  	if (params->level == ZCOMP_PARAM_NOT_SET) {
  		params->level = LZ4HC_DEFAULT_CLEVEL;
  	} else if (params->level < 1 || params->level > LZ4HC_MAX_CLEVEL) {
-@@ -35,70 +37,52 @@ static int lz4hc_setup_params(struct zcomp_params *params)
+@@ -35,70 +38,53 @@ static int lz4hc_setup_params(struct zcomp_params *params)
  		return -EINVAL;
  	}
  
@@ -439,7 +445,8 @@ index d8aa01b..2d1364a 100644
 +
 +	LZ4_resetStreamHC(dict_stream, params->level);
 +	ret = LZ4_loadDictHC(dict_stream, params->dict, params->dict_sz);
-+	if (ret != params->dict_sz) {
++	/* Only the last 64 KiB of a dictionary are of use */
++	if (ret != min_t(size_t, params->dict_sz, SZ_64K)) {
 +		vfree(dict_stream);
 +		return -EINVAL;
 +	}
@@ -520,7 +527,7 @@ index d8aa01b..2d1364a 100644
  					       req->src_len, req->dst_len);
  	}
  	if (!ret)
-@@ -110,22 +94,11 @@ static int lz4hc_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
+@@ -110,22 +96,11 @@ static int lz4hc_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
  static int lz4hc_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
  			    struct zcomp_req *req)
  {
@@ -546,7 +553,7 @@ index d8aa01b..2d1364a 100644
  	if (ret < 0)
  		return -EINVAL;
  	return 0;
-@@ -134,8 +107,8 @@ static int lz4hc_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
+@@ -134,8 +109,8 @@ static int lz4hc_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
  const struct zcomp_ops backend_lz4hc = {
  	.compress	= lz4hc_compress,
  	.decompress	= lz4hc_decompress,
@@ -840,19 +847,10 @@ index 08da381..d55615f 100644
  	.release_params	= zstd_release_params,
  	.name		= "zstd",
 diff --git a/drivers/block/zram/zcomp.c b/drivers/block/zram/zcomp.c
-index 974c469..ad8c7dc 100644
+index 028e2f0..ad8c7dc 100644
 --- a/drivers/block/zram/zcomp.c
 +++ b/drivers/block/zram/zcomp.c
-@@ -7,6 +7,8 @@
- #include <linux/wait.h>
- #include <linux/sched.h>
- #include <linux/cpuhotplug.h>
-+#include <linux/highmem.h>
-+#include <linux/scatterlist.h>
- #include <linux/vmalloc.h>
- #include <linux/sysfs.h>
- 
-@@ -43,30 +45,65 @@ static const struct zcomp_ops *backends[] = {
+@@ -45,30 +45,65 @@ static const struct zcomp_ops *backends[] = {
  	NULL
  };
  
@@ -928,7 +926,7 @@ index 974c469..ad8c7dc 100644
  		return -ENOMEM;
  	}
  	return 0;
-@@ -112,10 +149,15 @@ ssize_t zcomp_available_show(const char *comp, char *buf, ssize_t at)
+@@ -114,10 +149,15 @@ ssize_t zcomp_available_show(const char *comp, char *buf, ssize_t at)
  	return at;
  }
  
@@ -946,7 +944,7 @@ index 974c469..ad8c7dc 100644
  
  		/*
  		 * Inspired by zswap
-@@ -128,18 +170,91 @@ struct zcomp_strm *zcomp_stream_get(struct zcomp *comp)
+@@ -130,18 +170,91 @@ struct zcomp_strm *zcomp_stream_get(struct zcomp *comp)
  		 * so then unlock and re-try on the current CPU.
  		 */
  		mutex_lock(&zstrm->lock);
@@ -1041,12 +1039,11 @@ index 974c469..ad8c7dc 100644
  		   const void *src, unsigned int *dst_len)
  {
  	struct zcomp_req req = {
-@@ -157,58 +272,159 @@ int zcomp_compress(struct zcomp *comp, struct zcomp_strm *zstrm,
+@@ -159,7 +272,16 @@ int zcomp_compress(struct zcomp *comp, struct zcomp_strm *zstrm,
  	return ret;
  }
  
 -int zcomp_decompress(struct zcomp *comp, struct zcomp_strm *zstrm,
--		     const void *src, unsigned int src_len, void *dst)
 +static int zcomp_decompress_buf(struct zcomp *comp, struct zcomp_dstrm *zstrm,
 +				struct scatterlist *sg, void *buf,
 +				struct zcomp_req *req)
@@ -1057,32 +1054,38 @@ index 974c469..ad8c7dc 100644
 +}
 +
 +int zcomp_decompress(struct zcomp *comp, struct zcomp_dstrm *zstrm,
-+		     struct scatterlist *sg, unsigned int src_len, void *dst)
+ 		     struct scatterlist *sg, unsigned int src_len, void *dst)
  {
  	struct zcomp_req req = {
--		.src = src,
- 		.dst = dst,
+@@ -167,65 +289,142 @@ int zcomp_decompress(struct zcomp *comp, struct zcomp_strm *zstrm,
  		.src_len = src_len,
  		.dst_len = PAGE_SIZE,
  	};
+-	void *src = NULL;
 +	void *src;
-+	int ret;
+ 	int ret;
  
  	might_sleep();
--	return comp->ops->decompress(comp->params, &zstrm->ctx, &req);
 +	lockdep_assert_held(&zstrm->lock);
 +	if (!zcomp_shared_decomp(comp))
 +		lockdep_assert_held(&zstrm->excl_lock);
-+
-+	if (sg_is_last(sg)) {
-+		/* the object is contained within one page, read it in-place */
-+		src = kmap_local_page(sg_page(sg));
-+		req.src = src + sg->offset;
+ 
+ 	if (sg_is_last(sg)) {
+ 		/* the object is contained within one page, read it in-place */
+ 		src = kmap_local_page(sg_page(sg));
+ 		req.src = src + sg->offset;
+-	} else {
+-		/* the object spans two pages, linearize it into local copy */
+-		sg_copy_to_buffer(sg, 2, zstrm->local_copy, src_len);
+-		req.src = zstrm->local_copy;
 +		ret = comp->ops->decompress(comp->params, &zstrm->ctx, &req);
 +		kunmap_local(src);
 +		return ret;
-+	}
-+
+ 	}
+ 
+-	ret = comp->ops->decompress(comp->params, &zstrm->ctx, &req);
+-	if (src)
+-		kunmap_local(src);
 +	/* exclusive mode already holds ->excl_lock */
 +	if (!zcomp_shared_decomp(comp))
 +		return zcomp_decompress_buf(comp, zstrm, sg, zstrm->local_copy,
@@ -1102,7 +1105,7 @@ index 974c469..ad8c7dc 100644
 +	mutex_unlock(&zstrm->excl_lock);
 +	if (wq_has_sleeper(&comp->dstrm_waitq))
 +		wake_up(&comp->dstrm_waitq);
-+	return ret;
+ 	return ret;
  }
  
  int zcomp_cpu_up_prepare(unsigned int cpu, struct hlist_node *node)
@@ -1221,7 +1224,7 @@ index 974c469..ad8c7dc 100644
  
  	ret = cpuhp_state_add_instance(CPUHP_ZCOMP_PREPARE, &comp->node);
  	if (ret < 0)
-@@ -217,20 +433,31 @@ static int zcomp_init(struct zcomp *comp, struct zcomp_params *params)
+@@ -234,20 +433,31 @@ static int zcomp_init(struct zcomp *comp, struct zcomp_params *params)
  	return 0;
  
  cleanup:
@@ -1256,7 +1259,7 @@ index 974c469..ad8c7dc 100644
  {
  	struct zcomp *comp;
  	int error;
-@@ -253,7 +480,7 @@ struct zcomp *zcomp_create(const char *alg, struct zcomp_params *params)
+@@ -270,7 +480,7 @@ struct zcomp *zcomp_create(const char *alg, struct zcomp_params *params)
  		return ERR_PTR(-EINVAL);
  	}
  
@@ -1266,17 +1269,17 @@ index 974c469..ad8c7dc 100644
  		kfree(comp);
  		return ERR_PTR(error);
 diff --git a/drivers/block/zram/zcomp.h b/drivers/block/zram/zcomp.h
-index 81a0f3f..39efefc 100644
+index f38fd31..39efefc 100644
 --- a/drivers/block/zram/zcomp.h
 +++ b/drivers/block/zram/zcomp.h
-@@ -4,9 +4,18 @@
+@@ -4,11 +4,18 @@
  #define _ZCOMP_H_
  
  #include <linux/mutex.h>
 +#include <linux/rwsem.h>
 +#include <linux/wait.h>
-+
-+struct scatterlist;
+ 
+ struct scatterlist;
  
  #define ZCOMP_PARAM_NOT_SET	INT_MIN
  
@@ -1288,7 +1291,7 @@ index 81a0f3f..39efefc 100644
  struct deflate_params {
  	s32 winbits;
  };
-@@ -31,16 +40,29 @@ struct zcomp_params {
+@@ -33,16 +40,29 @@ struct zcomp_params {
  /*
   * Run-time driver context - scratch buffers, etc. It is modified during
   * request execution (compression/decompression), cannot be shared, so
@@ -1320,7 +1323,7 @@ index 81a0f3f..39efefc 100644
  	/* local copy of handle memory */
  	void *local_copy;
  	struct zcomp_ctx ctx;
-@@ -60,8 +82,11 @@ struct zcomp_ops {
+@@ -62,8 +82,11 @@ struct zcomp_ops {
  	int (*decompress)(struct zcomp_params *params, struct zcomp_ctx *ctx,
  			  struct zcomp_req *req);
  
@@ -1334,7 +1337,7 @@ index 81a0f3f..39efefc 100644
  
  	int (*setup_params)(struct zcomp_params *params);
  	void (*release_params)(struct zcomp_params *params);
-@@ -71,7 +96,10 @@ struct zcomp_ops {
+@@ -73,7 +96,10 @@ struct zcomp_ops {
  
  /* dynamic per-device compression frontend */
  struct zcomp {
@@ -1346,7 +1349,7 @@ index 81a0f3f..39efefc 100644
  	const struct zcomp_ops *ops;
  	struct zcomp_params *params;
  	struct hlist_node node;
-@@ -82,15 +110,22 @@ int zcomp_cpu_dead(unsigned int cpu, struct hlist_node *node);
+@@ -84,15 +110,22 @@ int zcomp_cpu_dead(unsigned int cpu, struct hlist_node *node);
  ssize_t zcomp_available_show(const char *comp, char *buf, ssize_t at);
  const char *zcomp_lookup_backend_name(const char *comp);
  
@@ -1370,358 +1373,146 @@ index 81a0f3f..39efefc 100644
 +int zcomp_compress(struct zcomp *comp, struct zcomp_cstrm *zstrm,
  		   const void *src, unsigned int *dst_len);
 -int zcomp_decompress(struct zcomp *comp, struct zcomp_strm *zstrm,
--		     const void *src, unsigned int src_len, void *dst);
 +int zcomp_decompress(struct zcomp *comp, struct zcomp_dstrm *zstrm,
-+		     struct scatterlist *sg, unsigned int src_len, void *dst);
+ 		     struct scatterlist *sg, unsigned int src_len, void *dst);
  
  #endif /* _ZCOMP_H_ */
 diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
-index a9b3bb1..079f372 100644
+index ab064c8..632045b 100644
 --- a/drivers/block/zram/zram_drv.c
 +++ b/drivers/block/zram/zram_drv.c
-@@ -32,6 +32,7 @@
- #include <linux/debugfs.h>
- #include <linux/cpuhotplug.h>
- #include <linux/part_stat.h>
-+#include <linux/scatterlist.h>
- #include <linux/kernel_read_file.h>
- #include <linux/rcupdate.h>
- 
-@@ -415,7 +416,7 @@ static ssize_t mem_used_max_store(struct device *dev,
-  * Mark all pages which are older than or equal to cutoff as IDLE.
-  * Callers should hold the zram init lock in read mode
-  */
--static void mark_idle(struct zram *zram, ktime_t cutoff)
-+static void mark_idle(struct zram *zram, time64_t cutoff)
- {
- 	int is_idle = 1;
- 	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
-@@ -439,7 +440,7 @@ static void mark_idle(struct zram *zram, ktime_t cutoff)
- 
- #ifdef CONFIG_ZRAM_TRACK_ENTRY_ACTIME
- 		is_idle = !cutoff ||
--			ktime_after(cutoff, zram->table[index].attr.ac_time);
-+			cutoff > zram->table[index].attr.ac_time;
- #endif
- 		if (is_idle)
- 			set_slot_flag(zram, index, ZRAM_IDLE);
-@@ -453,21 +454,26 @@ static ssize_t idle_store(struct device *dev, struct device_attribute *attr,
- 			  const char *buf, size_t len)
- {
- 	struct zram *zram = dev_to_zram(dev);
--	ktime_t cutoff = 0;
-+	time64_t cutoff = 0;
- 
- 	if (!sysfs_streq(buf, "all")) {
- 		/*
- 		 * If it did not parse as 'all' try to treat it as an integer
- 		 * when we have memory tracking enabled.
- 		 */
-+		time64_t uptime;
- 		u32 age_sec;
- 
--		if (IS_ENABLED(CONFIG_ZRAM_TRACK_ENTRY_ACTIME) &&
--		    !kstrtouint(buf, 0, &age_sec))
--			cutoff = ktime_sub((u32)ktime_get_boottime_seconds(),
--					   age_sec);
--		else
-+		if (!IS_ENABLED(CONFIG_ZRAM_TRACK_ENTRY_ACTIME) ||
-+		    kstrtouint(buf, 0, &age_sec))
- 			return -EINVAL;
-+
-+		/* No slot can be older than the system uptime */
-+		uptime = ktime_get_boottime_seconds();
-+		if (age_sec >= uptime)
-+			return len;
-+
-+		cutoff = uptime - age_sec;
- 	}
- 
- 	guard(rwsem_read)(&zram->dev_lock);
-@@ -688,6 +694,7 @@ static void reset_bdev(struct zram *zram)
+@@ -694,6 +694,8 @@ static void reset_bdev(struct zram *zram)
  	zram->disk->fops = &zram_devops;
  	kvfree(zram->bitmap);
  	zram->bitmap = NULL;
++	zram->bitmap_cursor = 0;
 +	zram->nr_pages = 0;
  }
  
  static ssize_t backing_dev_show(struct device *dev,
-@@ -1341,10 +1348,10 @@ out:
+@@ -785,6 +787,7 @@ static ssize_t backing_dev_store(struct device *dev,
+ 	zram->bdev = I_BDEV(inode);
+ 	zram->backing_dev = backing_dev;
+ 	zram->bitmap = bitmap;
++	zram->bitmap_cursor = 0;
+ 	zram->nr_pages = nr_pages;
+ 
+ 	pr_info("setup backing device %s\n", file_name);
+@@ -806,10 +809,19 @@ static unsigned long zram_reserve_bdev_block(struct zram *zram)
+ {
+ 	unsigned long blk_idx;
+ 
+-	blk_idx = find_next_zero_bit(zram->bitmap, zram->nr_pages, 0);
+-	if (blk_idx == zram->nr_pages)
+-		return INVALID_BDEV_BLOCK;
++	/* continue after the last allocated block */
++	blk_idx = find_next_zero_bit(zram->bitmap, zram->nr_pages,
++				     zram->bitmap_cursor);
++	/* wrap */
++	if (blk_idx == zram->nr_pages) {
++		blk_idx = find_next_zero_bit(zram->bitmap, zram->bitmap_cursor,
++					     0);
++		/* bitmap is full */
++		if (blk_idx == zram->bitmap_cursor)
++			return INVALID_BDEV_BLOCK;
++	}
+ 
++	zram->bitmap_cursor = blk_idx + 1;
+ 	set_bit(blk_idx, zram->bitmap);
+ 	atomic64_inc(&zram->stats.bd_count);
+ 	return blk_idx;
+@@ -1347,7 +1359,7 @@ out:
  static int decompress_bdev_page(struct zram *zram, struct page *page,
  				unsigned long index)
  {
 -	struct zcomp_strm *zstrm;
 +	struct zcomp_dstrm *zstrm;
-+	struct scatterlist sg[1];
+ 	struct scatterlist sg[1];
  	unsigned int size;
  	int ret, prio;
--	void *src;
- 
- 	slot_lock(zram, index);
- 	/* Since slot was unlocked we need to make sure it's still ZRAM_WB */
-@@ -1363,14 +1370,19 @@ static int decompress_bdev_page(struct zram *zram, struct page *page,
- 	size = get_slot_size(zram, index);
- 	prio = get_slot_comp_priority(zram, index);
+@@ -1372,7 +1384,7 @@ static int decompress_bdev_page(struct zram *zram, struct page *page,
+ 	sg_init_table(sg, 1);
+ 	sg_set_page(sg, page, size, 0);
  
 -	zstrm = zcomp_stream_get(zram->comps[prio]);
--	src = kmap_local_page(page);
--	ret = zcomp_decompress(zram->comps[prio], zstrm, src, size,
-+	sg_init_table(sg, 1);
-+	sg_set_page(sg, page, size, 0);
-+
 +	zstrm = zcomp_dstrm_get(zram->comps[prio], ZCOMP_DSTRM_EXCLUSIVE);
-+	ret = zcomp_decompress(zram->comps[prio], zstrm, sg, size,
+ 	ret = zcomp_decompress(zram->comps[prio], zstrm, sg, size,
  			       zstrm->local_copy);
--	if (!ret)
--		copy_page(src, zstrm->local_copy);
--	kunmap_local(src);
+ 	if (!ret) {
+@@ -1381,7 +1393,7 @@ static int decompress_bdev_page(struct zram *zram, struct page *page,
+ 		copy_page(dst, zstrm->local_copy);
+ 		kunmap_local(dst);
+ 	}
 -	zcomp_stream_put(zstrm);
-+	if (!ret) {
-+		void *dst = kmap_local_page(page);
-+
-+		copy_page(dst, zstrm->local_copy);
-+		kunmap_local(dst);
-+	}
 +	zcomp_dstrm_put(zram->comps[prio], zstrm, ZCOMP_DSTRM_EXCLUSIVE);
  	slot_unlock(zram, index);
  
  	return ret;
-@@ -1542,68 +1554,70 @@ static void zram_debugfs_destroy(void)
- 	debugfs_remove_recursive(zram_debugfs_root);
- }
- 
--static ssize_t read_block_state(struct file *file, char __user *buf,
--				size_t count, loff_t *ppos)
-+static void *zram_block_state_start(struct seq_file *seq, loff_t *pos)
- {
--	char *kbuf;
--	unsigned long index;
--	ssize_t written = 0;
--	struct zram *zram = file->private_data;
-+	struct zram *zram = seq->private;
- 	unsigned long nr_pages;
- 
--	kbuf = kvmalloc(count, GFP_KERNEL);
--	if (!kbuf)
--		return -ENOMEM;
--
--	guard(rwsem_read)(&zram->dev_lock);
--	if (!init_done(zram)) {
--		kvfree(kbuf);
--		return -EINVAL;
--	}
-+	down_read(&zram->dev_lock);
-+	if (!init_done(zram))
-+		return ERR_PTR(-EINVAL);
- 
- 	nr_pages = zram->disksize >> PAGE_SHIFT;
-+	if (*pos >= nr_pages)
-+		return NULL;
- 
--	for (index = *ppos; index < nr_pages; index++) {
--		int copied;
-+	return pos;
-+}
- 
--		slot_lock(zram, index);
--		if (!slot_allocated(zram, index))
--			goto next;
-+static void *zram_block_state_next(struct seq_file *seq, void *v, loff_t *pos)
-+{
-+	struct zram *zram = seq->private;
-+	unsigned long nr_pages = zram->disksize >> PAGE_SHIFT;
- 
--		copied = snprintf(kbuf + written, count,
--			"%12lu %12u.%06d %c%c%c%c%c%c\n",
--			index, zram->table[index].attr.ac_time, 0,
--			test_slot_flag(zram, index, ZRAM_SAME) ? 's' : '.',
--			test_slot_flag(zram, index, ZRAM_WB) ? 'w' : '.',
--			test_slot_flag(zram, index, ZRAM_HUGE) ? 'h' : '.',
--			test_slot_flag(zram, index, ZRAM_IDLE) ? 'i' : '.',
--			get_slot_comp_priority(zram, index) ? 'r' : '.',
--			test_slot_flag(zram, index,
--				       ZRAM_INCOMPRESSIBLE) ? 'n' : '.');
--
--		if (count <= copied) {
--			slot_unlock(zram, index);
--			break;
--		}
--		written += copied;
--		count -= copied;
--next:
--		slot_unlock(zram, index);
--		*ppos += 1;
--	}
-+	++*pos;
-+	if (*pos >= nr_pages)
-+		return NULL;
- 
--	if (copy_to_user(buf, kbuf, written))
--		written = -EFAULT;
--	kvfree(kbuf);
-+	return pos;
-+}
- 
--	return written;
-+static void zram_block_state_stop(struct seq_file *seq, void *v)
-+{
-+	struct zram *zram = seq->private;
-+
-+	up_read(&zram->dev_lock);
- }
- 
--static const struct file_operations proc_zram_block_state_op = {
--	.open = simple_open,
--	.read = read_block_state,
--	.llseek = default_llseek,
-+static int zram_block_state_show(struct seq_file *seq, void *v)
-+{
-+	struct zram *zram = seq->private;
-+	unsigned long index = *(loff_t *)v;
-+
-+	slot_lock(zram, index);
-+	if (slot_allocated(zram, index)) {
-+		seq_printf(seq, "%12lu %12u.%06d %c%c%c%c%c%c\n",
-+			   index, zram->table[index].attr.ac_time, 0,
-+			   test_slot_flag(zram, index, ZRAM_SAME) ? 's' : '.',
-+			   test_slot_flag(zram, index, ZRAM_WB) ? 'w' : '.',
-+			   test_slot_flag(zram, index, ZRAM_HUGE) ? 'h' : '.',
-+			   test_slot_flag(zram, index, ZRAM_IDLE) ? 'i' : '.',
-+			   get_slot_comp_priority(zram, index) ? 'r' : '.',
-+			   test_slot_flag(zram, index,
-+					  ZRAM_INCOMPRESSIBLE) ? 'n' : '.');
-+	}
-+	slot_unlock(zram, index);
-+
-+	return 0;
-+}
-+
-+static const struct seq_operations zram_block_state_sops = {
-+	.start = zram_block_state_start,
-+	.next = zram_block_state_next,
-+	.stop = zram_block_state_stop,
-+	.show = zram_block_state_show,
- };
-+DEFINE_SEQ_ATTRIBUTE(zram_block_state);
- 
- static void zram_debugfs_register(struct zram *zram)
- {
-@@ -1613,7 +1627,7 @@ static void zram_debugfs_register(struct zram *zram)
- 	zram->debugfs_dir = debugfs_create_dir(zram->disk->disk_name,
- 						zram_debugfs_root);
- 	debugfs_create_file("block_state", 0400, zram->debugfs_dir,
--				zram, &proc_zram_block_state_op);
-+				zram, &zram_block_state_fops);
- }
- 
- static void zram_debugfs_unregister(struct zram *zram)
-@@ -1717,11 +1731,6 @@ static int comp_params_store(struct zram *zram, u32 prio, s32 level,
- 			       dict_path, sz);
- 			return sz;
- 		}
--		if (sz == 0) {
--			pr_err("failed to load dictionary %s (empty file)\n",
--			       dict_path);
--			return -EINVAL;
--		}
- 	}
- 
- 	zram->params[prio].dict_sz = sz;
-@@ -2086,15 +2095,19 @@ static int read_same_filled_page(struct zram *zram, struct page *page,
- static int read_incompressible_page(struct zram *zram, struct page *page,
- 				    unsigned long index)
- {
-+	struct scatterlist sg[2];
- 	unsigned long handle;
- 	void *src, *dst;
- 
- 	handle = get_slot_handle(zram, index);
--	src = zs_obj_read_begin(zram->mem_pool, handle, PAGE_SIZE, NULL);
-+	zs_obj_read_sg_begin(zram->mem_pool, handle, sg, PAGE_SIZE);
-+	/* an incompressible object never spans two pages */
-+	src = kmap_local_page(sg_page(sg));
- 	dst = kmap_local_page(page);
- 	copy_page(dst, src);
- 	kunmap_local(dst);
--	zs_obj_read_end(zram->mem_pool, handle, PAGE_SIZE, src);
-+	kunmap_local(src);
-+	zs_obj_read_sg_end(zram->mem_pool, handle);
- 
- 	return 0;
- }
-@@ -2102,24 +2115,28 @@ static int read_incompressible_page(struct zram *zram, struct page *page,
+@@ -2114,7 +2126,8 @@ static int read_incompressible_page(struct zram *zram, struct page *page,
  static int read_compressed_page(struct zram *zram, struct page *page,
  				unsigned long index)
  {
 -	struct zcomp_strm *zstrm;
 +	enum zcomp_dstrm_mode mode = ZCOMP_DSTRM_EXCLUSIVE;
 +	struct zcomp_dstrm *zstrm;
-+	struct scatterlist sg[2];
+ 	struct scatterlist sg[2];
  	unsigned long handle;
  	unsigned int size;
--	void *src, *dst;
-+	void *dst;
- 	int ret, prio;
- 
- 	handle = get_slot_handle(zram, index);
+@@ -2125,13 +2138,16 @@ static int read_compressed_page(struct zram *zram, struct page *page,
  	size = get_slot_size(zram, index);
  	prio = get_slot_comp_priority(zram, index);
  
 -	zstrm = zcomp_stream_get(zram->comps[prio]);
--	src = zs_obj_read_begin(zram->mem_pool, handle, size,
--				zstrm->local_copy);
-+	zs_obj_read_sg_begin(zram->mem_pool, handle, sg, size);
+ 	zs_obj_read_sg_begin(zram->mem_pool, handle, sg, size);
 +	if (zcomp_shared_decomp(zram->comps[prio]))
 +		mode = ZCOMP_DSTRM_SHARED;
 +
 +	zstrm = zcomp_dstrm_get(zram->comps[prio], mode);
  	dst = kmap_local_page(page);
--	ret = zcomp_decompress(zram->comps[prio], zstrm, src, size, dst);
-+	ret = zcomp_decompress(zram->comps[prio], zstrm, sg, size, dst);
+ 	ret = zcomp_decompress(zram->comps[prio], zstrm, sg, size, dst);
  	kunmap_local(dst);
--	zs_obj_read_end(zram->mem_pool, handle, size, src);
--	zcomp_stream_put(zstrm);
 +	zcomp_dstrm_put(zram->comps[prio], zstrm, mode);
-+	zs_obj_read_sg_end(zram->mem_pool, handle);
+ 	zs_obj_read_sg_end(zram->mem_pool, handle);
+-	zcomp_stream_put(zstrm);
  
  	return ret;
  }
-@@ -2128,25 +2145,23 @@ static int read_compressed_page(struct zram *zram, struct page *page,
- static int read_from_zspool_raw(struct zram *zram, struct page *page,
- 				unsigned long index)
- {
--	struct zcomp_strm *zstrm;
-+	struct scatterlist sg[2];
- 	unsigned long handle;
- 	unsigned int size;
--	void *src;
-+	void *dst;
+@@ -2187,6 +2203,7 @@ static int zram_read_page(struct zram *zram, struct page *page,
+ 	int ret;
  
- 	handle = get_slot_handle(zram, index);
- 	size = get_slot_size(zram, index);
+ 	slot_lock(zram, index);
++	mark_slot_accessed(zram, index);
+ 	if (!test_slot_flag(zram, index, ZRAM_WB)) {
+ 		/* Slot should be locked through out the function call */
+ 		ret = read_from_zspool(zram, page, index);
+@@ -2202,10 +2219,6 @@ static int zram_read_page(struct zram *zram, struct page *page,
+ 		ret = read_from_bdev(zram, page, index, blk_idx, parent);
+ 	}
  
- 	/*
--	 * We need to get stream just for ->local_copy buffer, in
--	 * case if object spans two physical pages. No decompression
--	 * takes place here, as we read raw compressed data.
-+	 * No decompression takes place here, we copy out raw compressed
-+	 * data directly into the destination page.
- 	 */
--	zstrm = zcomp_stream_get(zram->comps[ZRAM_PRIMARY_COMP]);
--	src = zs_obj_read_begin(zram->mem_pool, handle, size,
--				zstrm->local_copy);
--	memcpy_to_page(page, 0, src, size);
--	zs_obj_read_end(zram->mem_pool, handle, size, src);
--	zcomp_stream_put(zstrm);
-+	zs_obj_read_sg_begin(zram->mem_pool, handle, sg, size);
-+	dst = kmap_local_page(page);
-+	sg_copy_to_buffer(sg, sg_nents(sg), dst, size);
-+	kunmap_local(dst);
-+	zs_obj_read_sg_end(zram->mem_pool, handle);
+-	/* Should NEVER happen. Return bio error if it does. */
+-	if (WARN_ON(ret < 0))
+-		pr_err("Decompression failed! err=%d, page=%lu\n", ret, index);
+-
+ 	return ret;
+ }
  
- 	memzero_page(page, size, PAGE_SIZE - size);
+@@ -2243,6 +2256,7 @@ static int write_same_filled_page(struct zram *zram, unsigned long fill,
+ 	slot_free(zram, index);
+ 	set_slot_flag(zram, index, ZRAM_SAME);
+ 	set_slot_handle(zram, index, fill);
++	mark_slot_accessed(zram, index);
+ 	slot_unlock(zram, index);
  
-@@ -2289,7 +2304,7 @@ static int zram_write_page(struct zram *zram, struct page *page,
+ 	atomic64_inc(&zram->stats.same_pages);
+@@ -2282,6 +2296,7 @@ static int write_incompressible_page(struct zram *zram, struct page *page,
+ 	set_slot_flag(zram, index, ZRAM_HUGE);
+ 	set_slot_handle(zram, index, handle);
+ 	set_slot_size(zram, index, PAGE_SIZE);
++	mark_slot_accessed(zram, index);
+ 	slot_unlock(zram, index);
+ 
+ 	atomic64_add(PAGE_SIZE, &zram->stats.compr_data_size);
+@@ -2299,7 +2314,7 @@ static int zram_write_page(struct zram *zram, struct page *page,
  	unsigned long handle;
  	unsigned int comp_len;
  	void *mem;
@@ -1730,7 +1521,7 @@ index a9b3bb1..079f372 100644
  	unsigned long element;
  	bool same_filled;
  
-@@ -2299,20 +2314,20 @@ static int zram_write_page(struct zram *zram, struct page *page,
+@@ -2309,20 +2324,20 @@ static int zram_write_page(struct zram *zram, struct page *page,
  	if (same_filled)
  		return write_same_filled_page(zram, element, index);
  
@@ -1754,7 +1545,7 @@ index a9b3bb1..079f372 100644
  		return write_incompressible_page(zram, page, index);
  	}
  
-@@ -2320,18 +2335,18 @@ static int zram_write_page(struct zram *zram, struct page *page,
+@@ -2330,23 +2345,24 @@ static int zram_write_page(struct zram *zram, struct page *page,
  			   GFP_NOIO | __GFP_NOWARN |
  			   __GFP_HIGHMEM | __GFP_MOVABLE, page_to_nid(page));
  	if (IS_ERR_VALUE(handle)) {
@@ -1776,7 +1567,13 @@ index a9b3bb1..079f372 100644
  
  	slot_lock(zram, index);
  	slot_free(zram, index);
-@@ -2440,7 +2455,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
+ 	set_slot_handle(zram, index, handle);
+ 	set_slot_size(zram, index, comp_len);
++	mark_slot_accessed(zram, index);
+ 	slot_unlock(zram, index);
+ 
+ 	/* Update stats */
+@@ -2450,7 +2466,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
  			   struct page *page, u64 *num_recomp_pages,
  			   u32 threshold, u32 prio)
  {
@@ -1785,7 +1582,7 @@ index a9b3bb1..079f372 100644
  	unsigned long handle_old;
  	unsigned long handle_new;
  	unsigned int comp_len_old;
-@@ -2472,7 +2487,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
+@@ -2482,7 +2498,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
  	 */
  	clear_slot_flag(zram, index, ZRAM_IDLE);
  
@@ -1794,7 +1591,7 @@ index a9b3bb1..079f372 100644
  	src = kmap_local_page(page);
  	ret = zcomp_compress(zram->comps[prio], zstrm, src, &comp_len_new);
  	kunmap_local(src);
-@@ -2487,7 +2502,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
+@@ -2497,7 +2513,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
  		*num_recomp_pages -= 1;
  
  	if (ret) {
@@ -1803,7 +1600,7 @@ index a9b3bb1..079f372 100644
  		return ret;
  	}
  
-@@ -2496,7 +2511,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
+@@ -2506,7 +2522,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
  
  	if (class_index_new >= class_index_old ||
  	    (threshold && comp_len_new >= threshold)) {
@@ -1812,7 +1609,7 @@ index a9b3bb1..079f372 100644
  
  		/*
  		 * Secondary algorithms failed to re-compress the page
-@@ -2511,7 +2526,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
+@@ -2521,7 +2537,7 @@ static int recompress_slot(struct zram *zram, unsigned long index,
  	}
  
  	/*
@@ -1821,7 +1618,7 @@ index a9b3bb1..079f372 100644
  	 * avoid direct reclaim.  Allocation error is not fatal since
  	 * we still have the old object in the mem_pool.
  	 *
-@@ -2525,12 +2540,12 @@ static int recompress_slot(struct zram *zram, unsigned long index,
+@@ -2535,12 +2551,12 @@ static int recompress_slot(struct zram *zram, unsigned long index,
  			       __GFP_HIGHMEM | __GFP_MOVABLE,
  			       page_to_nid(page));
  	if (IS_ERR_VALUE(handle_new)) {
@@ -1836,7 +1633,29 @@ index a9b3bb1..079f372 100644
  
  	slot_free(zram, index);
  	set_slot_handle(zram, index, handle_new);
-@@ -2871,6 +2886,12 @@ static void zram_reset_device(struct zram *zram)
+@@ -2755,10 +2771,6 @@ static void zram_bio_read(struct zram *zram, struct bio *bio)
+ 		}
+ 		flush_dcache_page(bv.bv_page);
+ 
+-		slot_lock(zram, index);
+-		mark_slot_accessed(zram, index);
+-		slot_unlock(zram, index);
+-
+ 		bio_advance_iter_single(bio, &iter, bv.bv_len);
+ 	} while (iter.bi_size);
+ 
+@@ -2785,10 +2797,6 @@ static void zram_bio_write(struct zram *zram, struct bio *bio)
+ 			break;
+ 		}
+ 
+-		slot_lock(zram, index);
+-		mark_slot_accessed(zram, index);
+-		slot_unlock(zram, index);
+-
+ 		bio_advance_iter_single(bio, &iter, bv.bv_len);
+ 	} while (iter.bi_size);
+ 
+@@ -2881,6 +2889,12 @@ static void zram_reset_device(struct zram *zram)
  	zram_destroy_comps(zram);
  	memset(&zram->stats, 0, sizeof(zram->stats));
  	reset_bdev(zram);
@@ -1849,7 +1668,7 @@ index a9b3bb1..079f372 100644
  }
  
  static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
-@@ -2907,7 +2928,8 @@ static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
+@@ -2917,7 +2931,8 @@ static ssize_t disksize_store(struct device *dev, struct device_attribute *attr,
  			continue;
  
  		comp = zcomp_create(zram->comp_algs[prio],
@@ -1859,7 +1678,7 @@ index a9b3bb1..079f372 100644
  		if (IS_ERR(comp)) {
  			pr_err("Cannot initialise %s compressing backend\n",
  			       zram->comp_algs[prio]);
-@@ -3287,6 +3309,7 @@ static int __init zram_init(void)
+@@ -3297,6 +3312,7 @@ static int __init zram_init(void)
  	if (zram_major <= 0) {
  		pr_err("Unable to get major number\n");
  		class_unregister(&zram_control_class);
@@ -1867,3 +1686,15 @@ index a9b3bb1..079f372 100644
  		cpuhp_remove_multi_state(CPUHP_ZCOMP_PREPARE);
  		return -EBUSY;
  	}
+diff --git a/drivers/block/zram/zram_drv.h b/drivers/block/zram/zram_drv.h
+index 7a55d75..c563a7c 100644
+--- a/drivers/block/zram/zram_drv.h
++++ b/drivers/block/zram/zram_drv.h
+@@ -152,6 +152,7 @@ struct zram {
+ 	u64 bd_wb_limit;
+ 	struct block_device *bdev;
+ 	unsigned long *bitmap;
++	unsigned long bitmap_cursor;
+ 	unsigned long nr_pages;
+ #endif
+ #ifdef CONFIG_ZRAM_MEMORY_TRACKING
