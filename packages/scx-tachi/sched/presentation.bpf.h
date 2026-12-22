@@ -28,11 +28,27 @@ struct {
 } displays SEC(".maps");
 
 bool have_flips;
-u64 present_at, display_at, conflict_until;
+u64 present_at, loader_at, display_at, conflict_until;
 u32 presenter_tid, present_period, display_id, display_period, submit_lead;
 u32 present_generation, display_generation;
 
-/* System Vulkan loader entry, when exported. Some dispatch tables bypass it. */
+/* The game's thread @tid has a frame ready. */
+static void presented(u32 tid, u32 gen, u64 now)
+{
+	u64 gap = now - READ_ONCE(present_at);
+
+	if (present_generation == gen && presenter_tid == tid &&
+	    gap >= 3000000 && gap <= 70000000)
+		present_period = present_period ? (3 * present_period + gap) / 4 : gap;
+	else
+		present_period = 0;
+	presenter_tid = tid;
+	present_generation = gen;
+	WRITE_ONCE(present_at, now);
+}
+
+/* System Vulkan loader entry, when exported. Some dispatch tables bypass it:
+ * frame_handed() sees those games. */
 SEC("uprobe")
 int tachi_present(struct pt_regs *ctx)
 {
@@ -40,19 +56,13 @@ int tachi_present(struct pt_regs *ctx)
 	u32 group = pid >> 32;
 	struct process_info *info = bpf_map_lookup_elem(&processes, &group);
 	u32 gen = READ_ONCE(game_epoch);
-	u64 now = bpf_ktime_get_ns(), gap = now - READ_ONCE(present_at);
+	u64 now = bpf_ktime_get_ns();
 
 	if (!READ_ONCE(gaming) || !info || info->hidden || info->generation != gen || info->urgent ||
 	    (!(info->traits & GAME_TREE) && !info->foreground))
 		return 0;
-	if (present_generation == gen && presenter_tid == (u32)pid &&
-	    gap >= 3000000 && gap <= 70000000)
-		present_period = present_period ? (3 * present_period + gap) / 4 : gap;
-	else
-		present_period = 0;
-	presenter_tid = pid;
-	present_generation = gen;
-	WRITE_ONCE(present_at, now);
+	presented(pid, gen, now);
+	WRITE_ONCE(loader_at, now);
 	return 0;
 }
 
@@ -88,7 +98,7 @@ int tachi_commit(struct pt_regs *ctx)
 
 /* drm_pending_vblank_event starts with drm_pending_event. Pair the actual
  * submission with its completion, dropping cancelled and stale samples. */
-SEC("kprobe/drm_crtc_send_vblank_event")
+SEC("kprobe/drm_send_event_timestamp_locked")
 int tachi_display(struct pt_regs *ctx)
 {
 	u64 key = ctx->regs[1], now = bpf_ktime_get_ns();

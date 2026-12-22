@@ -70,6 +70,9 @@
  * active clusters on remote idle searches. Charge service and virtual
  * clocks in units of work at the fastest CPU's capacity. --no-focus
  * disables these policies. Shared CPU state uses 128-byte cache lines.
+ *
+ * Each CPU asks the governor for the speed its work needs, see speed.h. The
+ * kernel's own default for a scheduler that never asks is full speed.
  */
 #include <scx/common.bpf.h>
 #include <scx/percpu.bpf.h>
@@ -78,6 +81,7 @@
 #include <lib/sdt_alloc.h>
 #include "intf.h"
 #include "bounds.h"
+#include "speed.h"
 
 #ifndef __BPF_FEATURE_ADDR_SPACE_CAST
 #error "scx_bpfland requires a compiler with bpf_addr_space_cast support"
@@ -235,9 +239,11 @@ struct cpu_ctx {
 	/* The task running here asks for a whole slice, see long_running(). */
 	bool long_run;
 	bool protected_run;
+	/* The task running here is the last to interrupt, see goes_first(). */
+	bool first;
 	bool parallel;
 	/* Tachi: the CPU's capacity, see the notes at the top. */
-	u32 cap;
+	u16 cap;
 	/*
 	 * A task is queued here to take the CPU at the end of the running
 	 * task's slice, see rotation_target().
@@ -251,9 +257,25 @@ struct cpu_ctx {
 	u64 running_upper_at;
 	/* Where a steal of this CPU's is in the queue it scans, see steal_from(). */
 	struct scx_edq_cursor cursor;
+	/* When the task running here should be done by itself, 0 if it won't be
+	 * within its slice, which ends at a tick and up to one late. */
 	u64 finish_at;
 	u64 reserved_until;
+	/*
+	 * Tachi: the speed asked for here, when work last needed it, the share
+	 * of its time the CPU works and since when that is counted, and
+	 * whether it is idle. Times are in units of 1024 ns.
+	 */
+	u32 perf_at;
+	u32 used_at;
+	u16 used;
+	u16 perf;
+	bool resting;
+	/* The slow CPU that left a task in this queue, plus 1, see better_left(). */
+	u16 left_by;
 } __attribute__((aligned(CACHE_LINE)));
+
+_Static_assert(sizeof(struct cpu_ctx) == 2 * CACHE_LINE, "a queue's line and a clock's line");
 
 typedef struct cpu_ctx __arena cpu_ctx_t;
 
@@ -342,6 +364,8 @@ struct task_ctx {
 	u32 elapsed_ns, typical_ns, queue_us, wake_us;
 	u32 producer_us, peer, last_wake;
 	u16 near_cpu;
+	/* The fast CPU it is to take over, plus 1; 0 for none. See outranked(). */
+	u16 takes;
 	u8 producer, cadence, fanout, frame_hits;
 	/*
 	 * The rest is only used for statistics or with --rotate-us, so it is
@@ -368,8 +392,17 @@ struct task_ctx {
 _Static_assert(__builtin_offsetof(struct task_ctx, move_to) <= 2 * CACHE_LINE,
 	       "the fields used at every switch fit in two cache lines");
 
-u32 active_parallel;
-u64 backlog_until; /* scheduler clock, separate from display timestamps */
+/*
+ * What changes at nearly every switch in a game, on a cache line of its own:
+ * beside the core ranking and the settings, each change would make every CPU
+ * fetch those again.
+ */
+struct {
+	u32 parallel; /* game workers running on the fastest cores */
+	u64 backlog_until; /* scheduler clock, separate from display timestamps */
+} __attribute__((aligned(CACHE_LINE))) game_line;
+#define active_parallel (game_line.parallel)
+#define backlog_until (game_line.backlog_until)
 const volatile u32 fast_count;
 u32 energy_cost[MAX_CPUS]; /* relative cost per work unit at the sampled OPP */
 u32 work_rate[MAX_CPUS];
@@ -690,6 +723,93 @@ static u32 work_scale(s32 cpu)
 	if (!freq || freq >= 1024)
 		return cap;
 	return MAX(1U, cap * freq / 1024);
+}
+
+/*
+ * Tachi: the speed each CPU asks the governor for, see speed.h. The governor
+ * follows the highest of a cluster, its idle CPUs' included. So a CPU asks for
+ * more as soon as a task that needs it starts, and for less at the tick or,
+ * once idle, from a timer, which only runs while an idle CPU still asks.
+ */
+struct speed_timer {
+	struct bpf_timer timer;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__type(key, u32);
+	__type(value, struct speed_timer);
+	__uint(max_entries, 1);
+} speed_timers SEC(".maps");
+
+static u32 speed_timer_set;
+
+static bool speed_known(void)
+{
+	return !no_focus && bpf_ksym_exists(scx_bpf_cpuperf_set);
+}
+
+/* The governor counts in parts of the fastest CPU of the machine. */
+static void speed_send(s32 cpu, u32 perf)
+{
+	u32 cap = cpu_capacity[idx(cpu)];
+
+	scx_bpf_cpuperf_set(cpu, MIN(perf * (cap ? cap : 1024) / 1024, SPEED_FULL));
+}
+
+static u32 speed_hold(void)
+{
+	return READ_ONCE(gaming) && !saving() && !READ_ONCE(heat_limited) ?
+	       SPEED_HOLD_GAME : SPEED_HOLD;
+}
+
+static void speed_timer_start(void)
+{
+	u32 key = 0;
+	struct speed_timer *t;
+
+	if (READ_ONCE(speed_timer_set) || __sync_val_compare_and_swap(&speed_timer_set, 0, 1))
+		return;
+	t = bpf_map_lookup_elem(&speed_timers, &key);
+	if (!t || bpf_timer_start(&t->timer, (u64)(speed_hold() + SPEED_HOLD) << 10, 0))
+		WRITE_ONCE(speed_timer_set, 0);
+}
+
+/* The idle CPUs whose work ended a while ago ask for nothing any more. */
+static int speed_rest(void *map, int *key, struct bpf_timer *timer)
+{
+	u32 stamp = scx_bpf_now() >> 10, hold = speed_hold();
+	bool again = false;
+	s32 cpu;
+
+	TOUCH_ARENA();
+	WRITE_ONCE(speed_timer_set, 0);
+	bpf_for(cpu, 0, nr_cpus) {
+		cpu_ctx_t *c = cpu_ctx(cpu);
+
+		if (!c || !cpu_capacity[idx(cpu)] || !READ_ONCE(c->resting) || !READ_ONCE(c->perf))
+			continue;
+		if ((s32)(stamp - READ_ONCE(c->perf_at)) <= (s32)hold) {
+			again = true;
+			continue;
+		}
+		WRITE_ONCE(c->perf, 0);
+		speed_send(cpu, 0);
+		/* It started to work in between: what it asked for stands. */
+		if (!READ_ONCE(c->resting))
+			speed_send(cpu, READ_ONCE(c->perf));
+	}
+	if (again)
+		speed_timer_start();
+	return 0;
+}
+
+static void speed_count(cpu_ctx_t *c, u32 stamp, bool worked)
+{
+	if ((s32)(stamp - c->used_at) <= 0)
+		return;
+	c->used = speed_used(c->used, stamp - c->used_at, worked);
+	c->used_at = stamp;
 }
 
 /*
@@ -1159,7 +1279,12 @@ static __noinline s32 pick_focus(const struct task_struct *p, s32 prev, int focu
 #define GAME_REFRESH_NS		(8ULL * NSEC_PER_MSEC)
 #define CHAIN_NS		(4ULL * NSEC_PER_MSEC)
 #define COMM_LEN		16
+/* From how long a run on it is a fast core worth taking from other work? */
+#define TAKES_NS		(250ULL * NSEC_PER_USEC)
+/* From how long a run on is an idle core of another cluster worth going to? */
+#define SPREADS_NS		(100ULL * NSEC_PER_USEC)
 #define NR_URGENT		7
+#define NR_SCREEN		4 /* the first of them draw the screen */
 
 /* The processes that draw the screen and play sound, by the name of their
  * first thread. Gamescope renames its own to gamescope-wl once it runs. */
@@ -1168,14 +1293,15 @@ static const char urgent_names[NR_URGENT][COMM_LEN] = {
 	"pipewire", "pipewire-pulse", "wireplumber",
 };
 
-/* Is @p a thread of a process that draws the screen or plays sound? */
-static bool urgent_process(const struct task_struct *p)
+/* Is @p a thread of a process that draws the screen or plays sound? Its place
+ * among the names, from 1; 0 if not. */
+static u32 urgent_process(const struct task_struct *p)
 {
 	char comm[COMM_LEN] = {};
 	u32 n, i;
 
 	if (BPF_CORE_READ_STR_INTO(&comm, p, group_leader, comm) <= 0)
-		return false;
+		return 0;
 	bpf_for(n, 0, NR_URGENT) {
 		bool same = true;
 
@@ -1190,10 +1316,10 @@ static bool urgent_process(const struct task_struct *p)
 				break;
 		}
 		if (same)
-			return true;
+			return n + 1;
 	}
 
-	return false;
+	return 0;
 }
 
 #include "policy.bpf.h"
@@ -1210,6 +1336,7 @@ static __noinline void read_class(const struct task_struct *p, task_ctx_t *tctx,
 	u32 epoch = class_generation();
 	if (epoch != tctx->class_epoch) {
 		tctx->role = ORDINARY;
+		tctx->traits &= ~NAMED;
 		tctx->near_cpu = 0;
 	}
 	tctx->class_epoch = epoch;
@@ -1238,6 +1365,7 @@ static __noinline void read_class(const struct task_struct *p, task_ctx_t *tctx,
 	} else {
 		identify(p, tctx, now);
 		if (READ_ONCE(gaming) && p->pid == READ_ONCE(presenter_tid) &&
+		    READ_ONCE(present_period) &&
 		    READ_ONCE(present_generation) == READ_ONCE(game_epoch) &&
 		    bpf_ktime_get_ns() - READ_ONCE(present_at) < 100000000)
 			tctx->role = RENDER;
@@ -1320,6 +1448,12 @@ static bool urgent(const task_ctx_t *t, u64 now)
 	       (!READ_ONCE(gaming) || (!parallel_work(t) && t->role != BACKGROUND));
 }
 
+/* Is other work to be interrupted before this? See preempt_target(). */
+static bool goes_first(const task_ctx_t *t, u64 now)
+{
+	return !no_focus && (urgent(t, now) || (in_game(t) && t->role != BACKGROUND));
+}
+
 static bool goes_fast(const task_ctx_t *tctx, u64 now)
 {
 	if (tctx->role == BACKGROUND && !critical(tctx) && !time_before(now, tctx->chain_until))
@@ -1337,6 +1471,49 @@ static bool batch(const task_ctx_t *tctx, u64 now)
 	return tctx->focus == FOCUS_HIDDEN ||
 	       (tctx->role == BACKGROUND && !critical(tctx) &&
 		!time_before(now, tctx->chain_until));
+}
+
+/*
+ * The speed the task running here needs: all there is for the app in front,
+ * the screen, sound and a game's threads, unless the machine saves power or
+ * is hot, or the game waits for the GPU anyway and not for this thread.
+ */
+static u32 task_speed(const cpu_ctx_t *here, const task_ctx_t *tctx, u32 ran, u64 now)
+{
+	bool first = urgent(tctx, now);
+	bool full = !saving() && !READ_ONCE(heat_limited) &&
+		    (first || (in_game(tctx) && !batch(tctx, now) && !gpu_limited(now)));
+
+	return speed_wanted(here->used, MAX(ran, tctx->typical_ns), full, first);
+}
+
+/* A task starts here: more speed at once, less only at the tick. */
+static void speed_running(s32 cpu, cpu_ctx_t *here, const task_ctx_t *tctx, u64 now)
+{
+	u32 want = task_speed(here, tctx, tctx->elapsed_ns, now);
+
+	if (want + 64 >= here->perf)
+		here->perf_at = now >> 10;
+	if (want > here->perf) {
+		here->perf = want;
+		speed_send(cpu, want);
+	}
+}
+
+/* Send it at every tick: the governor drops requests that come too close
+ * together, and adds what real-time tasks and interrupts use. */
+static void speed_tick(s32 cpu, cpu_ctx_t *here, const task_ctx_t *tctx, u64 now)
+{
+	u32 stamp = now >> 10, want;
+	u64 ran = tctx->elapsed_ns + (now - tctx->started_at);
+
+	speed_count(here, stamp, true);
+	want = task_speed(here, tctx, MIN(ran, (u64)U32_MAX), now);
+	if (want + 64 >= here->perf)
+		here->perf_at = stamp;
+	if (want > here->perf || (s32)(stamp - here->perf_at) > (s32)SPEED_HOLD)
+		here->perf = want;
+	speed_send(cpu, here->perf);
 }
 
 static __noinline void frame_wake(task_ctx_t *t, u64 now)
@@ -1432,6 +1609,55 @@ static u64 effective_request(const task_ctx_t *tctx, u64 now)
 }
 
 /*
+ * Is this an interrupt, rather than the task running here? The bits of the
+ * kernel's preemption count for serving softirqs, hard interrupts and NMIs.
+ * Kernels that count nested interrupt disabling, which this variable is for,
+ * keep that count where the last two were and have them 8 bits higher.
+ */
+extern const unsigned long local_interrupt_disable_state __ksym __weak;
+
+static bool in_interrupt(void)
+{
+	u32 count = bpf_get_current_task_btf()->thread_info.preempt.count;
+
+	return count & (bpf_ksym_exists(&local_interrupt_disable_state) ? 0xff000100 : 0x00ff0100);
+}
+
+/*
+ * A game's thread woke the program that draws the screen: it hands over a
+ * frame. Every game does, whichever way it reaches the graphics driver, also
+ * through Wine and FEX, where the Vulkan loader's entry point sees nothing.
+ * What else it has to say within a frame is not told apart: one thread counts,
+ * for as long as it goes on, and the first thing it says.
+ */
+static __noinline void frame_handed(u64 now)
+{
+	struct task_struct *waker;
+	task_ctx_t *wctx;
+	u64 at, gap;
+
+	if (in_interrupt())
+		return;
+	at = bpf_ktime_get_ns();
+	gap = at - READ_ONCE(present_at);
+	/* Signed: another CPU may have seen one since. */
+	if ((s64)gap < 3000000 || time_before(at, READ_ONCE(loader_at) + 100000000))
+		return;
+	waker = bpf_get_current_task_btf();
+	wctx = try_lookup_task_ctx(waker);
+	if (!wctx)
+		return;
+	/* A frame missed here would pass for a longer one. */
+	refresh_class(waker, wctx, now);
+	if (wctx->urgent || !in_game(wctx) ||
+	    (gap < 100000000 && READ_ONCE(present_generation) == READ_ONCE(game_epoch) &&
+	     READ_ONCE(presenter_tid) != (u32)waker->pid))
+		return;
+	presented(waker->pid, READ_ONCE(game_epoch), at);
+	COUNT(handed);
+}
+
+/*
  * A wakeup by an urgent task makes the woken task urgent for CHAIN_NS: the
  * chain behind a frame. One woken by a task urgent only by such a chain
  * stays so no longer than that task does, so a chain ends. A chain with
@@ -1444,6 +1670,9 @@ static void chain_wakeup(task_ctx_t *wakee, u64 wake_flags, u64 now)
 	task_ctx_t *wctx;
 	u64 until, span = CHAIN_NS;
 
+	if ((wakee->traits & SCREEN) && READ_ONCE(gaming) && (wake_flags & SCX_WAKE_TTWU))
+		frame_handed(now);
+
 	if (no_focus || !(wake_flags & SCX_WAKE_TTWU) || wakee->focus == FOCUS_HIDDEN ||
 	    wakee->urgent || (wakee->focus == FOCUS_FRONT && !READ_ONCE(gaming)))
 		return;
@@ -1455,6 +1684,9 @@ static void chain_wakeup(task_ctx_t *wakee, u64 wake_flags, u64 now)
 		 !(wakee->traits & TRANSLATED))
 		span = 2000000;
 	if (!READ_ONCE(gaming) && time_before(now + span / 2, wakee->chain_until))
+		return;
+	/* A timer or a device woke the task: what runs here had no part in it. */
+	if (in_interrupt())
 		return;
 	waker = bpf_get_current_task_btf();
 	wctx = try_lookup_task_ctx(waker);
@@ -1529,6 +1761,18 @@ static bool sinks(const task_ctx_t *tctx, u64 now)
 	       !goes_fast(tctx, now);
 }
 
+/*
+ * Work on a slower core that never sleeps, and is neither hidden nor in the
+ * background: it is worth a faster core that has nothing to do, unless the
+ * machine saves power or a game wants those cores.
+ */
+static bool climbs(const task_ctx_t *tctx, s32 cpu, u64 now)
+{
+	return !no_focus && !fastest_core(cpu) && !conserving(now) && !READ_ONCE(on_battery) &&
+	       !batch(tctx, now) && !crowded(tctx, now) &&
+	       (!READ_ONCE(gaming) || in_game(tctx));
+}
+
 static __noinline s32 focus_tick_target(const struct task_struct *p, task_ctx_t *tctx,
 					s32 cpu, u64 now)
 {
@@ -1543,7 +1787,7 @@ static __noinline s32 focus_tick_target(const struct task_struct *p, task_ctx_t 
 	if (here && just_moved(tctx, now) && !tctx->frame)
 		return -1;
 	/* A task that never sleeps has no wakeup to be placed at again. */
-	up = goes_fast(tctx, now) && here > 0;
+	up = here > 0 && (goes_fast(tctx, now) || climbs(tctx, cpu, now));
 	if (!up && !(tctx->focus == FOCUS_HIDDEN && here == 0) &&
 	    !(here < nr - 1 && sinks(tctx, now)))
 		return -1;
@@ -1692,6 +1936,9 @@ static __noinline s32 economic_cpu(const struct task_struct *p, s32 prev,
 	return -1;
 }
 
+static __noinline s32 outranked(const struct task_struct *p, s32 prev,
+				const task_ctx_t *tctx, u64 now);
+
 /* Classification is updated by the caller before the idle check. */
 static __noinline s32 pick_idle_focus(const struct task_struct *p, s32 prev,
 				      task_ctx_t *tctx, u64 now)
@@ -1701,6 +1948,7 @@ static __noinline s32 pick_idle_focus(const struct task_struct *p, s32 prev,
 
 	if (no_focus || !tctx || !packing())
 		return pick_idle(p, prev);
+	tctx->takes = 0;
 	fast = goes_fast(tctx, now);
 	if (tctx->focus != FOCUS_HIDDEN && !is_pinned(p)) {
 		if (in_game(tctx) && !tctx->urgent && !tctx->frame) {
@@ -1728,14 +1976,39 @@ static __noinline s32 pick_idle_focus(const struct task_struct *p, s32 prev,
 		    allowed(p, prev) && claim(prev))
 			return prev;
 	}
-	if (!fast && tctx->focus != FOCUS_HIDDEN)
-		return pick_idle(p, prev);
+	if (!fast && tctx->focus != FOCUS_HIDDEN) {
+		cpu = pick_idle(p, prev);
+		/*
+		 * Its own cluster is busy, another is not: a colder cache costs
+		 * less than to interrupt somebody or to wait. A game keeps the
+		 * fast cores for itself as long as there are others.
+		 */
+		if (cpu < 0 && nr_llcs > 1 && tctx->typical_ns >= SPREADS_NS && !is_pinned(p) &&
+		    !conserving(now) && !READ_ONCE(on_battery) && any_idle())
+			cpu = pick_focus(p, prev, READ_ONCE(gaming) && !in_game(tctx) ?
+						  FOCUS_NORMAL : FOCUS_FRONT);
+		return cpu;
+	}
 	if (!any_idle())
 		return -EBUSY;
 	if (!fast && !hidden_spills() && !hidden_scope(p, tctx))
 		return pick_idle(p, prev);
 
-	cpu = pick_focus(p, prev, fast ? FOCUS_FRONT : FOCUS_HIDDEN);
+	cpu = -EBUSY;
+	if (fast && nr_place_tiers > 1) {
+		/* Better a fast core that is busy with less than a slow idle one. */
+		cpu = pick_in_tier(p, prev, tier_by_speed(0, CLAMP(nr_place_tiers, 1, MAX_TIERS)));
+		if (cpu < 0) {
+			s32 victim = outranked(p, prev, tctx, now);
+
+			if (cpu_valid(victim)) {
+				tctx->takes = victim + 1;
+				return -EBUSY;
+			}
+		}
+	}
+	if (cpu < 0)
+		cpu = pick_focus(p, prev, fast ? FOCUS_FRONT : FOCUS_HIDDEN);
 	if (cpu >= 0) {
 		if (fast)
 			COUNT(front);
@@ -1840,6 +2113,26 @@ static void queued_check(s32 cpu)
 }
 
 /*
+ * Tachi: a task that can run elsewhere comes back to ops.enqueue() when a
+ * real-time task takes its CPU, instead of waiting there until that ends.
+ * One that can run nowhere else would come back again and again.
+ */
+static u64 returns(const struct task_struct *p)
+{
+	return no_focus || is_pinned(p) ? 0 : SCX_ENQ_IMMED;
+}
+
+/*
+ * The running @p would not come back so: it was pinned when it got the CPU,
+ * or went on there after a real-time task. Only a new enqueue changes that,
+ * and a task that never sleeps and keeps its CPU has none.
+ */
+static bool stays(const struct task_struct *p)
+{
+	return returns(p) && !(p->scx.flags & SCX_TASK_IMMED);
+}
+
+/*
  * Move the task of a popped or held node to the local DSQ of @dst, the CPU
  * ops.dispatch() runs for. False if the task is no longer the scheduler's to
  * move, because the kernel took it back with ops.dequeue() in the meantime
@@ -1893,7 +2186,7 @@ static __noinline bool dispatch_popped(task_ctx_t *tctx, s32 dst)
 		goto release;
 	}
 
-	scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, tctx->slice, tctx->enq_flags);
+	scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, tctx->slice, tctx->enq_flags | returns(p));
 	moved = true;
 release:
 	put_task(p);
@@ -1982,6 +2275,44 @@ static __noinline bool move_own(s32 cpu, u64 clock)
 /* How many queued tasks a steal looks at, from the head of the queue. */
 #define STEAL_SCAN	8
 
+static u64 slower_by(const task_ctx_t *tctx, s32 slow, s32 fast);
+
+/*
+ * Is the next task of the fast core @src done sooner waiting for it than
+ * going to the idle slow core @dst now? Only the app in front, the screen,
+ * sound and a game's key threads are weighed like this. @dst is called back
+ * when what runs on @src takes longer than expected, see look_again(). The
+ * idea is that of LAVD's comp_time_gain, the code is not.
+ */
+static bool better_left(const task_ctx_t *tctx, cpu_ctx_t *cctx, s32 src, s32 dst)
+{
+	u64 now, end;
+
+	if (no_focus || !cctx || fastest_core(dst) || !fastest_core(src) ||
+	    tctx->focus == FOCUS_HIDDEN || scx_edq_nr_queued(&cctx->edq) > 1)
+		return false;
+	now = scx_bpf_now();
+	if (conserving(now) || READ_ONCE(on_battery) || !goes_fast(tctx, now))
+		return false;
+	end = READ_ONCE(cctx->finish_at);
+	if (!READ_ONCE(cctx->busy) || !time_before(now, end) ||
+	    end - now >= slower_by(tctx, dst, src))
+		return false;
+	WRITE_ONCE(cctx->left_by, dst + 1);
+	return true;
+}
+
+/* The slow core that left a task in the queue of @here should look again. */
+static void look_again(cpu_ctx_t *here)
+{
+	u16 by = READ_ONCE(here->left_by);
+
+	if (!by)
+		return;
+	WRITE_ONCE(here->left_by, 0);
+	scx_bpf_kick_cpu(by - 1, SCX_KICK_IDLE);
+}
+
 /*
  * Take a task for @dst from the queue of @src: the first of the few at its
  * head that may run on @dst. A queue another CPU is working on is passed
@@ -2022,7 +2353,8 @@ static __noinline bool steal_from(s32 src, s32 dst)
 		if (READ_ONCE(tctx->state) != TASK_ENQUEUED ||
 		    (tctx->rotating && tier_of(dst) > tier_of(src)) ||
 		    (!no_focus && tctx->all_cpus && tctx->focus == FOCUS_HIDDEN &&
-		     !hidden_spills() && fastest_core(dst))) {
+		     !hidden_spills() && fastest_core(dst)) ||
+		    better_left(tctx, cctx, src, dst)) {
 			scx_edq_task_drop(&tctx->node);
 			continue;
 		}
@@ -2297,7 +2629,58 @@ static bool wins(const struct task_struct *p, s32 cpu, u64 request, u64 now,
 	       (!restricted || allowed(p, cpu));
 }
 
-/* A last resort for a blocked frame producer. Inspect at most 16 CPUs,
+/* Does @cpu run the app in front, the screen, sound or a game? */
+static bool runs_first(s32 cpu)
+{
+	cpu_ctx_t *there = cpu_ctx(cpu);
+
+	return there && READ_ONCE(there->first);
+}
+
+/*
+ * How much longer the slow core @slow needs than the fast one @fast for what
+ * @tctx usually runs at a time.
+ */
+static u64 slower_by(const task_ctx_t *tctx, s32 slow, s32 fast)
+{
+	u32 cs = cpu_capacity[idx(slow)], cf = cpu_capacity[idx(fast)];
+
+	return cs && cf > cs ? (u64)tctx->typical_ns * (cf - cs) / cs : 0;
+}
+
+/*
+ * The fast core @p is to take from work that matters less, when only slower
+ * ones are idle. The work it interrupts moves to one of those. Not for a task
+ * that is done before the difference shows, and not to save power.
+ */
+static __noinline s32 outranked(const struct task_struct *p, s32 prev,
+				const task_ctx_t *tctx, u64 now)
+{
+	u32 i, n = nr_cpus, start;
+	bool restricted;
+	u64 request;
+
+	if (no_preempt || no_vtime_borrowing || !n || !cpu_valid(prev) || is_pinned(p) ||
+	    tctx->typical_ns < TAKES_NS || conserving(now) || READ_ONCE(on_battery))
+		return -1;
+	request = effective_request(tctx, now);
+	restricted = is_restricted(p) || uses_primary(p);
+	/* Its own core and cluster first, where its cache is. */
+	start = fastest_core(prev) ? prev : (u32)(now >> 14) % n;
+	bpf_for(i, 0, MIN(n, 64U)) {
+		s32 cpu = (start + i) % n;
+		cpu_ctx_t *c = cpu_ctx(cpu);
+
+		if (!c || !fastest_core(cpu) || !READ_ONCE(c->busy) ||
+		    READ_ONCE(c->first) || scx_edq_nr_queued(&c->edq) ||
+		    !wins(p, cpu, request, now, restricted))
+			continue;
+		return cpu;
+	}
+	return -1;
+}
+
+/* A last resort for a blocked frame producer or the app in front. Inspect at most 16 CPUs,
  * avoid other producers and discount queued work and migration costs.
  * The enqueue path still checks eligibility and the actual virtual deadline. */
 static __noinline s32 remote_target(const struct task_struct *p, s32 prev,
@@ -2309,7 +2692,7 @@ static __noinline s32 remote_target(const struct task_struct *p, s32 prev,
 
 	if (no_focus || no_preempt || !packing() || nr_llcs < 2 || !n ||
 	    !goes_fast(tctx, now) || just_moved(tctx, now) ||
-	    (!tctx->frame && (!critical(tctx) || conserving(now) || READ_ONCE(on_battery))))
+	    (!tctx->frame && (conserving(now) || READ_ONCE(on_battery))))
 		return prev;
 	bpf_for(i, 0, MIN(n, 16U)) {
 		s32 cpu = ((now >> 14) + i) % n;
@@ -2320,7 +2703,7 @@ static __noinline s32 remote_target(const struct task_struct *p, s32 prev,
 			continue;
 		c = cpu_ctx(cpu);
 		if (!c || !READ_ONCE(c->busy) || READ_ONCE(c->protected_run) ||
-		    time_before(now, READ_ONCE(c->preempt_after)) ||
+		    READ_ONCE(c->first) || time_before(now, READ_ONCE(c->preempt_after)) ||
 		    READ_ONCE(c->rotate_pending))
 			continue;
 		u64 other = READ_ONCE(c->running_request);
@@ -2352,6 +2735,51 @@ static __noinline s32 remote_target(const struct task_struct *p, s32 prev,
 }
 
 /*
+ * A CPU with a shorter queue for @p than @cpu, or @cpu. A CPU without work
+ * comes and takes some, see steal(), but with every CPU busy nothing would
+ * even out queues of different length, and a task in a long one got a third
+ * of the share of one in a short one. So a task about to queue looks at two
+ * CPUs picked at random and takes the better one, if it is better by the
+ * task's own weight: enough to level the queues, without a look at them all
+ * (M. Mitzenmacher, "The Power of Two Choices in Randomized Load
+ * Balancing"; LAVD looks for tasks to preempt that way).
+ */
+static __noinline s32 shorter_queue(const struct task_struct *p, const task_ctx_t *tctx, s32 cpu)
+{
+	cpu_ctx_t *here = cpu_ctx(cpu);
+	u64 weight = task_weight(p), own, best;
+	u32 i, n = nr_cpus, seed;
+	s32 dst = cpu;
+
+	if (no_focus || !here || !n || is_pinned(p) || !scx_edq_nr_queued(&here->edq))
+		return cpu;
+	own = READ_ONCE(here->load);
+	/* A waking task is not counted yet, one whose slice has ended is. */
+	if (tctx->home != cpu || !tctx->counted)
+		own += weight;
+	best = own * 1024 / MAX(cpu_capacity[idx(cpu)], 1U);
+	seed = bpf_get_prandom_u32();
+	bpf_for(i, 0, 2) {
+		s32 other = (i ? seed >> 16 : seed & 0xffff) % n;
+		cpu_ctx_t *there = cpu_ctx(other);
+		u64 load;
+
+		/* Not busy: a real-time task has it, or it is about to look for work. */
+		if (!there || other == cpu || !READ_ONCE(there->busy) ||
+		    !cpu_capacity[idx(other)] || !allowed(p, other))
+			continue;
+		load = (READ_ONCE(there->load) + weight) * 1024 / cpu_capacity[idx(other)];
+		if (load < best) {
+			best = load;
+			dst = other;
+		}
+	}
+	if (dst != cpu)
+		COUNT(levelled);
+	return dst;
+}
+
+/*
  * The CPU a waking task is queued on when no CPU was idle: @prev if the task
  * can take it, where its cache is, or the first CPU of the LLC of @prev that
  * it can take, or @prev after all.
@@ -2360,6 +2788,11 @@ static __noinline s32 remote_target(const struct task_struct *p, s32 prev,
  * waking together do not all go for the same CPU. It reads the state of every
  * CPU of the LLC at worst. Only a long runner or an imminent frame
  * justifies the search, followed by a bounded remote search if needed.
+ *
+ * Of the CPUs it can take, those that run other work come before those that
+ * run the app in front, the screen, sound or a game. A game's
+ * helpers all wake at once, and took the core of the thread that draws,
+ * while the programs building behind the game kept theirs.
  */
 static __noinline s32 preempt_target(const struct task_struct *p, s32 prev)
 {
@@ -2367,6 +2800,7 @@ static __noinline s32 preempt_target(const struct task_struct *p, s32 prev)
 	task_ctx_t *tctx;
 	u32 i, base, len, start;
 	bool restricted;
+	s32 spare = -1;
 
 	if (no_vtime_borrowing || is_pinned(p) || !cpu_valid(prev))
 		return prev;
@@ -2374,12 +2808,20 @@ static __noinline s32 preempt_target(const struct task_struct *p, s32 prev)
 	if (!tctx)
 		return prev;
 
+	if (tctx->takes) {
+		COUNT(moved);
+		return tctx->takes - 1;
+	}
 	now = scx_bpf_now();
 	request = effective_request(tctx, now);
 	restricted = is_restricted(p) || uses_primary(p);
-	if (wins(p, prev, request, now, restricted) ||
-	    (!READ_ONCE(nr_long) && !tctx->frame))
+	if (wins(p, prev, request, now, restricted)) {
+		if (!runs_first(prev))
+			return prev;
+		spare = prev;
+	} else if (!READ_ONCE(nr_long) && !tctx->frame) {
 		return prev;
+	}
 
 	base = llc_base[idx(llc_of(prev))];
 	len = llc_len[idx(llc_of(prev))];
@@ -2395,13 +2837,21 @@ static __noinline s32 preempt_target(const struct task_struct *p, s32 prev)
 		cpu = llc_cpus[idx(base + j)];
 
 		if (wins(p, cpu, request, now, restricted)) {
-			COUNT(moved);
-			return cpu;
+			if (!runs_first(cpu)) {
+				COUNT(moved);
+				return cpu;
+			}
+			if (spare < 0)
+				spare = cpu;
 		}
 	}
 	s32 dst = remote_target(p, prev, tctx, request, now);
-	if (dst == prev)
+	if (dst == prev && spare >= 0)
+		return spare;
+	if (dst == prev) {
 		COUNT(missed);
+		dst = shorter_queue(p, tctx, prev);
+	}
 	return dst;
 }
 
@@ -2606,7 +3056,7 @@ static bool keep_running(struct task_struct *prev, s32 cpu, u64 *next_slice)
 	    (!primary_all && !allowed(prev, cpu)))
 		return false;
 	tctx = try_lookup_task_ctx(prev);
-	if (!tctx || tctx->target ||
+	if (!tctx || tctx->target || stays(prev) ||
 	    (!no_focus && tctx->focus == FOCUS_HIDDEN && fastest_core(cpu) &&
 	     hidden_scope(prev, tctx)))
 		return false;
@@ -2640,7 +3090,8 @@ static bool keep_running(struct task_struct *prev, s32 cpu, u64 *next_slice)
 		home->running_request = request;
 		home->running_deadline = deadline;
 		home->protected_run = critical(tctx);
-		home->finish_at = now + run_slice(tctx, now);
+		home->first = goes_first(tctx, now);
+		home->finish_at = 0;
 		if (!no_focus)
 			home->cap = work_scale(cpu);
 		*next_slice = run_slice(tctx, now);
@@ -2678,7 +3129,7 @@ s32 BPF_STRUCT_OPS(bpfland_select_cpu, struct task_struct *p, s32 prev_cpu,
 			cpu = pick_beyond(p, prev_cpu);
 	}
 	if (cpu >= 0) {
-		scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, run_slice(tctx, now), 0);
+		scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, run_slice(tctx, now), returns(p));
 		COUNT(direct);
 		return cpu;
 	}
@@ -2695,6 +3146,8 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	s32 cpu = scx_bpf_task_cpu(p), idle;
 	u64 bound, clock, floor, ceiling, vtime, request, deadline, now;
 	bool wakeup = enq_flags & SCX_ENQ_WAKEUP, rotating = false;
+	/* A real-time task took the CPU from @p in the middle of its slice. */
+	bool cut = !no_focus && (enq_flags & SCX_ENQ_REENQ) && scx_bpf_task_running(p);
 	task_ctx_t *tctx;
 	cpu_ctx_t *here;
 	const struct cpumask *scope;
@@ -2703,9 +3156,9 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	now = no_focus ? 0 : scx_bpf_now();
 	if (tctx && !no_focus) {
 		refresh_class(p, tctx, now);
-		if (!wakeup)
+		if (!wakeup && !(enq_flags & SCX_ENQ_REENQ))
 			tctx->frame = false;
-		else if (!__COMPAT_is_enq_cpu_selected(enq_flags))
+		else if (wakeup && !__COMPAT_is_enq_cpu_selected(enq_flags))
 			frame_wake(tctx, now);
 	}
 	u64 slice = run_slice(tctx, now);
@@ -2728,7 +3181,7 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 				tctx->move_from = cpu;
 				tctx->move_to = dst + 1;
 			}
-			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | dst, slice, enq_flags);
+			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | dst, slice, enq_flags | returns(p));
 			scx_bpf_kick_cpu(dst, SCX_KICK_IDLE);
 			return;
 		}
@@ -2766,9 +3219,10 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	 * to look again.
 	 */
 	if ((enq_flags & SCX_ENQ_LAST) && !rotating) {
-		u64 dsq = cpu == scx_bpf_task_cpu(p) ? SCX_DSQ_LOCAL : SCX_DSQ_LOCAL_ON | cpu;
-
-		scx_bpf_dsq_insert(p, dsq, slice, enq_flags);
+		if (cpu == scx_bpf_task_cpu(p))
+			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, slice, enq_flags | returns(p));
+		else
+			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | cpu, slice, enq_flags);
 		scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
 		return;
 	}
@@ -2789,13 +3243,25 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	 * ops.select_cpu(). Give the task the same chance of an idle CPU
 	 * here, and of running there at once.
 	 */
-	if (!__COMPAT_is_enq_cpu_selected(enq_flags) && !scx_bpf_task_running(p) &&
+	if (!__COMPAT_is_enq_cpu_selected(enq_flags) && (cut || !scx_bpf_task_running(p)) &&
 	    !rotating && !is_pinned(p)) {
 		idle = pick_idle_focus(p, cpu, tctx, now);
+		/* Better a colder cache than to wait for a real-time task. */
+		if (idle < 0 && cut && !scope)
+			idle = pick_beyond(p, cpu);
+		if (cut) {
+			/* Nor is this the time to pass over a slow idle core. */
+			if (idle < 0 && tctx->takes)
+				idle = pick_focus(p, cpu, FOCUS_FRONT);
+			tctx->takes = 0;
+			look_again(here);
+		}
 		if (idle >= 0) {
-			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | idle, slice, enq_flags);
+			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | idle, slice, enq_flags | returns(p));
 			scx_bpf_kick_cpu(idle, SCX_KICK_IDLE);
 			COUNT(direct);
+			if (cut)
+				COUNT(rescued);
 			return;
 		}
 		/*
@@ -2811,6 +3277,26 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 				scx_bpf_dsq_insert(p, SCX_DSQ_GLOBAL, slice_ns, enq_flags);
 				return;
 			}
+		}
+	}
+
+	/* Every CPU is busy: go on here with the rest of the slice, first in line. */
+	if (cut && cpu == scx_bpf_task_cpu(p)) {
+		scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, p->scx.slice, enq_flags | SCX_ENQ_HEAD);
+		return;
+	}
+
+	/* A slice is over, or the task is new. A waking one has chosen already. */
+	if (!wakeup && !rotating && !scope && !(enq_flags & SCX_ENQ_REENQ)) {
+		s32 dst = shorter_queue(p, tctx, cpu);
+
+		if (dst != cpu && cpu_ctx(dst)) {
+			cpu = dst;
+			here = cpu_ctx(dst);
+			if (!here)
+				return;
+			/* The time run there so far counts without this task. */
+			advance(here, scx_bpf_now());
 		}
 	}
 
@@ -2858,8 +3344,13 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 		COUNT(rotated);
 	/* Snapshot before publishing the task to competing dispatchers. */
 	u64 guard = granularity(tctx, now);
+	bool takes = tctx->takes;
+	tctx->takes = 0;
 	bool pressing = !no_focus && (tctx->frame || critical(tctx) || tctx->queue_us > 500);
 	queue_insert(p, tctx, cpu, slice, deadline, vtime, enq_flags);
+	/* That CPU may have found its queue empty a moment ago. */
+	if (cpu != scx_bpf_task_cpu(p))
+		scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
 
 	/*
 	 * Wakeup preemption. The task running here was the eligible one with
@@ -2887,11 +3378,15 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 		    time_before(now, old) ||
 		    __sync_val_compare_and_swap(&here->preempt_after, old, now + guard) != old) {
 			COUNT(avoided);
+			if (!takes)
+				return;
+		} else {
+			COUNT(preempts);
+			if (takes)
+				COUNT(taken);
+			scx_bpf_kick_cpu(cpu, SCX_KICK_PREEMPT);
 			return;
 		}
-		COUNT(preempts);
-		scx_bpf_kick_cpu(cpu, SCX_KICK_PREEMPT);
-		return;
 	}
 
 	/*
@@ -2900,9 +3395,10 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	 * has just found nothing idle. A task put back at the end of its slice
 	 * or after a preemption had no search, and a CPU left idle in the
 	 * meantime would sleep through it: that is what the kick is for, as
-	 * nothing balances otherwise.
+	 * nothing balances otherwise. Nor had a task that passed over a slow idle
+	 * core for a fast one it then did not get.
 	 */
-	if (!wakeup && !rotating) {
+	if ((!wakeup || takes) && !rotating) {
 		idle = scope ? pick_in(p, scope, false) : pick_stealer(p, cpu);
 		if (idle >= 0)
 			scx_bpf_kick_cpu(idle, SCX_KICK_IDLE);
@@ -2959,7 +3455,7 @@ void BPF_STRUCT_OPS(bpfland_dispatch, s32 cpu, struct task_struct *prev)
 	    (primary_all || allowed(prev, cpu))) {
 		task_ctx_t *tctx = try_lookup_task_ctx(prev);
 
-		if (tctx && !tctx->target && !(rotate_ns && tctx->rotate_to) &&
+		if (tctx && !tctx->target && !(rotate_ns && tctx->rotate_to) && !stays(prev) &&
 		    (no_focus || tctx->focus != FOCUS_HIDDEN || !fastest_core(cpu) ||
 		     !hidden_scope(prev, tctx)))
 			scx_bpf_task_set_slice(prev, run_slice(tctx, scx_bpf_now()));
@@ -2983,6 +3479,11 @@ void BPF_STRUCT_OPS(bpfland_tick, struct task_struct *p)
 	now = scx_bpf_now();
 	if (!no_focus)
 		refresh_class(p, tctx, now);
+	cpu_ctx_t *here = cpu_ctx(cpu);
+	if (here && speed_known())
+		speed_tick(cpu, here, tctx, now);
+	if (here && !time_before(now, here->finish_at))
+		look_again(here);
 	/*
 	 * Only a task that does not sleep is moved: one that does is placed
 	 * again at its next wakeup, and chasing it would cost its cache for
@@ -2995,7 +3496,7 @@ void BPF_STRUCT_OPS(bpfland_tick, struct task_struct *p)
 	if (!smt_enabled && (!packing() || tier_of(cpu) <= llc_tier_of(cpu))) {
 		if (no_focus || !packing() ||
 		    (tctx->focus != FOCUS_HIDDEN && !goes_fast(tctx, now) &&
-		     !sinks(tctx, now)))
+		     !sinks(tctx, now) && !climbs(tctx, cpu, now)))
 			return;
 	} else if (idle_empty()) {
 		return;
@@ -3133,10 +3634,10 @@ void BPF_STRUCT_OPS(bpfland_running, struct task_struct *p)
 		request = effective_request(tctx, now);
 		here->preempt_after = now + granularity(tctx, now);
 		here->protected_run = critical(tctx) || tctx->frame;
-		u64 estimate = run_slice(tctx, now);
-		if (tctx->typical_ns > tctx->elapsed_ns)
-			estimate = MIN(estimate, tctx->typical_ns - tctx->elapsed_ns);
-		here->finish_at = now + estimate;
+		here->first = goes_first(tctx, now);
+		here->finish_at = tctx->typical_ns > tctx->elapsed_ns &&
+				  tctx->typical_ns - tctx->elapsed_ns < run_slice(tctx, now) ?
+				  now + tctx->typical_ns - tctx->elapsed_ns : 0;
 		here->parallel = !no_focus && parallel_work(tctx) && fastest_core(cpu);
 		if (here->parallel)
 			__sync_fetch_and_add(&active_parallel, 1);
@@ -3145,6 +3646,8 @@ void BPF_STRUCT_OPS(bpfland_running, struct task_struct *p)
 		if (rotate_ns)
 			WRITE_ONCE(here->running_upper_at, tctx->upper_at);
 		long_running(here, task_request(tctx));
+		if (speed_known())
+			speed_running(cpu, here, tctx, now);
 	}
 }
 
@@ -3283,6 +3786,18 @@ void BPF_STRUCT_OPS(bpfland_set_weight, struct task_struct *p, u32 weight)
 void BPF_STRUCT_OPS(bpfland_update_idle, s32 cpu, bool idle)
 {
 	u32 llc;
+
+	TOUCH_ARENA();
+	if (speed_known()) {
+		cpu_ctx_t *c = cpu_ctx(cpu);
+
+		if (c) {
+			speed_count(c, scx_bpf_now() >> 10, !c->resting);
+			WRITE_ONCE(c->resting, idle);
+			if (idle && c->perf)
+				speed_timer_start();
+		}
+	}
 
 	/* A core that goes idle as a whole sets the hint of its LLC. */
 	if (!idle || !smt_enabled || !cpu_valid(cpu))
@@ -3592,9 +4107,23 @@ s32 BPF_STRUCT_OPS_SLEEPABLE(bpfland_init)
 		bpf_for(i, 0, nr_cpus) {
 			cpu_ctx_t *c = cpu_ctx(i);
 
-			if (c)
-				c->cap = cpu_capacity[idx(i)];
+			if (!c)
+				continue;
+			c->cap = cpu_capacity[idx(i)];
+			/* The kernel starts every CPU at full speed, idle or not. */
+			c->perf = SPEED_FULL;
+			c->resting = true;
+			c->perf_at = c->used_at = scx_bpf_now() >> 10;
 		}
+	}
+	if (speed_known()) {
+		u32 key = 0;
+		struct speed_timer *t = bpf_map_lookup_elem(&speed_timers, &key);
+
+		if (!t || bpf_timer_init(&t->timer, &speed_timers, CLOCK_MONOTONIC) ||
+		    bpf_timer_set_callback(&t->timer, speed_rest))
+			return -EINVAL;
+		speed_timer_start();
 	}
 
 	/* On lines of its own: CPUs that run two tasks whose contexts share

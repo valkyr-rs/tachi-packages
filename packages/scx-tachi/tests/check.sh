@@ -11,21 +11,16 @@ trap 'rm -rf "$t"' EXIT
 
 bad() { echo "FAIL: $*"; fail=1; }
 
-# A cluster: CPUs $1-$2, capacity $3, sharing their L2.
-cluster() {
-  for ((c = $1; c <= $2; c++)); do
-    d=$t/sys/cpu$c
-    mkdir -p "$d/cache/index0" "$d/cache/index2" "$d/topology" "$d/node0"
-    echo 1 > "$d/cache/index0/level"; echo "$c" > "$d/cache/index0/shared_cpu_list"
-    echo 2 > "$d/cache/index2/level"; echo "$1-$2" > "$d/cache/index2/shared_cpu_list"
-    echo "$c" > "$d/topology/thread_siblings_list"
-    echo "$3" > "$d/cpu_capacity"
-  done
-}
+. "${0%/*}/cluster.sh"
+
 # How long a task can wait, against the kernel's watchdog.
 ${CC:-cc} -std=gnu17 -O2 -Wall -Wextra -Werror -Isched tests/bounds-test.c -o "$t/bounds-test" && "$t/bounds-test" ||
   bad "waits"
 grep -q 'timeout_ms.*= 10000,' sched/scx_tachi.bpf.c || bad "bounds-test.c is about another watchdog limit"
+
+# How fast a core is asked to run.
+${CC:-cc} -std=gnu17 -O2 -Wall -Wextra -Werror -Isched tests/speed-test.c -o "$t/speed-test" && "$t/speed-test" ||
+  bad "speeds"
 
 mkdir -p "$t/sys"
 echo 0-13 > "$t/sys/possible"; echo 0-13 > "$t/sys/online"
@@ -72,15 +67,27 @@ done
 "$loader" --help 2>&1 | grep -q -- '--no-focus' || bad "help"
 
 btf=$(bpftool btf dump file "$obj") || bad "no BTF in $obj"
-for f in pick_focus pick_idle_focus focus_tick_target bpfland_select_cpu bpfland_enqueue bpfland_tick; do
+for f in pick_focus pick_idle_focus focus_tick_target bpfland_select_cpu bpfland_enqueue bpfland_tick speed_rest \
+         outranked shorter_queue frame_handed; do
   grep -q "FUNC '$f'" <<<"$btf" || bad "the scheduling code lacks $f"
 done
 for v in tiers_reversed cpu_capacity nr_llcs on_battery gaming ended; do
   grep -q "VAR '$v'" <<<"$btf" || bad "the scheduling code lacks $v"
 done
+# What every switch in a game writes shares no cache line (128 bytes on these
+# processors) with what every CPU reads.
+line=$(grep "game_line'" <<<"$btf" >/dev/null && grep -oE "offset=[0-9]+ size=[0-9]+ \(VAR 'game_line'\)" <<<"$btf" | tr -dc '0-9 ')
+read -r at size _ <<<"$line"
+[ -n "${size:-}" ] && [ $((at % 128)) = 0 ] && [ "$size" = 128 ] || bad "the game counters are not on a cache line of their own: ${line:-not found}"
 for n in kwin_wayland Xwayland gamescope pipewire pipewire-pulse wireplumber; do
   strings "$obj" | grep -qx "$n" || bad "the screen and sound list lacks $n"
 done
+# The one place every driver's finished frames pass, Apple's too.
+for p in tachi_flip tachi_display; do
+  grep -A3 "^SEC(\"kprobe/drm_send_event_timestamp_locked\")" sched/*.bpf.h | grep -q "int $p(" || bad "$p does not see every frame"
+done
+# Without it, wakeups by timers pass for wakeups by whatever runs at the time.
+strings "$obj" | grep -qx local_interrupt_disable_state || bad "interrupts are not told apart on Tachi's kernel"
 strings "$obj" | grep -qx tachi || bad "the scheduler is not named tachi"
 
 [ $fail = 0 ] && echo "scx_tachi checks passed"

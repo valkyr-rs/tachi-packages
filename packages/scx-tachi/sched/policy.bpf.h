@@ -3,7 +3,9 @@
 
 bool have_roots;
 
-enum { GAME_TREE = 1, TRANSLATED = 2 };
+/* NAMED: the thread's name has been read, whether it said anything or not.
+ * SCREEN: its process draws the screen. */
+enum { GAME_TREE = 1, TRANSLATED = 2, NAMED = 4, SCREEN = 8 };
 enum { ORDINARY, MAIN, RENDER, INPUT, AUDIO, WORKER, BACKGROUND };
 
 struct {
@@ -122,25 +124,32 @@ static __noinline void identify(const struct task_struct *p, task_ctx_t *tctx, u
 		if (old->foreground != (tctx->focus == FOCUS_FRONT))
 			old->foreground = tctx->focus == FOCUS_FRONT;
 	} else {
-		value.urgent = urgent_process(p);
+		u32 kind = urgent_process(p);
+
+		value.urgent = kind;
+		if (kind && kind <= NR_SCREEN)
+			value.traits = SCREEN;
 		value.foreground = tctx->focus == FOCUS_FRONT;
 		if (READ_ONCE(gaming) && !value.urgent && READ_ONCE(have_roots))
 			value.traits = game_traits(p);
 		bpf_map_update_elem(&processes, &id, &value, BPF_ANY);
 	}
 	tctx->urgent = value.urgent;
+	bool named = tctx->traits & NAMED;
 	tctx->traits = value.traits;
 	/* Names are only initial hints. Cache them beyond the focus interval. */
 	if (READ_ONCE(gaming) && ((value.traits & GAME_TREE) || tctx->focus == FOCUS_FRONT) &&
-	    tctx->class_at && (now >> 27) == (tctx->class_at >> 27) &&
-	    tctx->role != ORDINARY)
+	    named && (now >> 27) == (tctx->class_at >> 27)) {
+		tctx->traits |= NAMED;
 		return;
+	}
 	tctx->role = ORDINARY;
 	if (!READ_ONCE(gaming) ||
 	    (!(value.traits & GAME_TREE) && tctx->focus != FOCUS_FRONT))
 		return;
 	if (bpf_core_read_str(name, sizeof(name), &p->comm) <= 0)
 		return;
+	tctx->traits |= NAMED;
 	if (PREFIX(name, "Shader") || PREFIX(name, "shader") || PREFIX(name, "Pipeline") ||
 	    PREFIX(name, "FEXJIT") || PREFIX(name, "Compiling") ||
 	    PREFIX(name, "dxvk-shader") || PREFIX(name, "dxvk-cache") ||
@@ -177,20 +186,56 @@ u64 fallback_flip, ambiguous_until;
 u32 fallback_period, fallback_pipe;
 bool fallback_late;
 
-SEC("raw_tp/drm_vblank_event_delivered")
-int tachi_flip(struct bpf_raw_tracepoint_args *ctx)
+/* The parts of the kernel's pending screen event read here. */
+struct drm_event___tachi {
+	u32 type;
+} __attribute__((preserve_access_index));
+
+struct drm_pending_event___tachi {
+	struct drm_event___tachi *event;
+	void *file_priv;
+} __attribute__((preserve_access_index));
+
+struct drm_event_vblank___tachi {
+	u32 sequence;
+} __attribute__((preserve_access_index));
+
+struct drm_pending_vblank_event___tachi {
+	struct drm_pending_event___tachi base;
+	unsigned int pipe;
+	union {
+		struct drm_event_vblank___tachi vbl;
+	} event;
+} __attribute__((preserve_access_index));
+
+/*
+ * Every finished frame passes here, whichever driver shows it. Apple's sends
+ * its events itself, past drm_crtc_send_vblank_event() and the kernel's
+ * drm_vblank_event_delivered tracepoint.
+ */
+SEC("kprobe/drm_send_event_timestamp_locked")
+int tachi_flip(struct pt_regs *ctx)
 {
-	u32 pipe = ctx->args[1], seq = ctx->args[2];
+	struct drm_pending_vblank_event___tachi *e = (void *)ctx->regs[1];
+	struct drm_event___tachi *event = BPF_CORE_READ(e, base.event);
+	u32 pipe, seq;
 	struct flip_timing *f;
 	u64 now, delta;
 	u32 period;
 
+	/* 2 is DRM_EVENT_FLIP_COMPLETE. Other events are of other types. */
+	if (!event || !BPF_CORE_READ(e, base.file_priv) || BPF_CORE_READ(event, type) != 2)
+		return 0;
+	pipe = BPF_CORE_READ(e, pipe);
+	seq = BPF_CORE_READ(e, event.vbl.sequence);
 	if (pipe >= ARRAY_SIZE(flips))
 		return 0;
 	f = &flips[pipe];
 	now = bpf_ktime_get_ns();
 	delta = now - f->last_ns;
-	if (delta < 3000000 || (seq == f->seq && delta < 40000000))
+	/* The same number again is the same frame. Drivers that do not count
+	 * their frames number every one 0. */
+	if (delta < 3000000 || (seq && seq == f->seq && delta < 40000000))
 		return 0;
 	f->seq = seq;
 	period = f->period_ns;

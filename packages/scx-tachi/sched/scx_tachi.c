@@ -770,7 +770,7 @@ static struct scx_tachi *open_and_load(bool observers)
 	bpf_object__for_each_program(prog, skel->obj) {
 		enum bpf_prog_type type = bpf_program__type(prog);
 		if (bpf_program__fd(prog) >= 0 && type != BPF_PROG_TYPE_STRUCT_OPS &&
-		    type != BPF_PROG_TYPE_KPROBE && type != BPF_PROG_TYPE_RAW_TRACEPOINT)
+		    type != BPF_PROG_TYPE_KPROBE)
 			__scx_ops_assoc_prog(prog, skel->maps.tachi_ops, "tachi_ops");
 	}
 	rank(skel, &rk);
@@ -798,6 +798,10 @@ static void print_counters(struct scx_tachi *skel)
 			sum.learned += per[i].learned;
 			sum.redirected += per[i].redirected;
 			sum.avoided += per[i].avoided;
+			sum.rescued += per[i].rescued;
+			sum.taken += per[i].taken;
+			sum.levelled += per[i].levelled;
+			sum.handed += per[i].handed;
 			sum.cross_llc += per[i].cross_llc;
 			sum.frame_wakes += per[i].frame_wakes;
 			sum.direct += per[i].direct;
@@ -818,7 +822,7 @@ static void print_counters(struct scx_tachi *skel)
 		printf("direct=%llu borrowed=%llu moved=%llu missed=%llu preempts=%llu steals=%llu "
 		       "balanced=%llu rotated=%llu front=%llu hidden=%llu chained=%llu promoted=%llu "
 		       "demoted=%llu move_failed=%llu cross_llc=%llu frame_wakes=%llu gpu_busy=%d thermal=%d saver=%d "
-		       "learned=%llu energy_picks=%llu avoided=%llu crtc=%u\n",
+		       "learned=%llu energy_picks=%llu avoided=%llu rescued=%llu taken=%llu handed=%llu levelled=%llu crtc=%u\n",
 		       (unsigned long long)sum.direct, (unsigned long long)sum.borrowed,
 		       (unsigned long long)sum.moved, (unsigned long long)sum.missed,
 		       (unsigned long long)sum.preempts, (unsigned long long)sum.steals,
@@ -829,7 +833,10 @@ static void print_counters(struct scx_tachi *skel)
 		       (unsigned long long)sum.cross_llc, (unsigned long long)sum.frame_wakes,
 		       skel->bss->gpu_busy, skel->bss->heat_limited, skel->bss->live_saver || opt.powersave,
 		       (unsigned long long)sum.learned, (unsigned long long)sum.redirected,
-		       (unsigned long long)sum.avoided, skel->bss->display_id);
+		       (unsigned long long)sum.avoided, (unsigned long long)sum.rescued,
+		       (unsigned long long)sum.taken, (unsigned long long)sum.handed,
+		       (unsigned long long)sum.levelled,
+		       skel->bss->display_id);
 		fflush(stdout);
 	}
 }
@@ -855,26 +862,26 @@ struct monitors {
 	struct pollfd fd[3]; /* power, games, the scheduler has ended */
 };
 
-/* Scope attachment to a live game. Unsupported probes degrade to DRM
+/* Scope attachment to a live game. libbpf returns NULL, never an error in a
+ * pointer, since 1.0. Unsupported probes degrade to DRM
  * cadence alone. The kernel owns links only while this loader is alive. */
 static void observe_game(struct monitors *m, struct scx_tachi *skel, bool active)
 {
-	if (active == m->observing || bpf_program__fd(skel->progs.tachi_present) < 0)
+	if (active == m->observing || bpf_program__fd(skel->progs.tachi_commit) < 0)
 		return;
 	m->observing = active;
 	if (active) {
 		LIBBPF_OPTS(bpf_uprobe_opts, opts, .func_name = "vkQueuePresentKHR");
 		m->present = bpf_program__attach_uprobe_opts(skel->progs.tachi_present, -1,
 							    "/usr/lib/libvulkan.so.1", 0, &opts);
-		if (m->present && !libbpf_get_error(m->present)) {
-			m->commit = bpf_program__attach_kprobe(skel->progs.tachi_commit, false,
-							      "drm_event_reserve_init");
-			m->display = bpf_program__attach_kprobe(skel->progs.tachi_display, false,
-							       "drm_crtc_send_vblank_event");
-			if (m->commit && m->display && !libbpf_get_error(m->commit) &&
-			    !libbpf_get_error(m->display))
-				return;
-		}
+		/* Without the loader's entry point the game's own hand-over
+		 * to the screen tells, see frame_handed(). */
+		m->commit = bpf_program__attach_kprobe(skel->progs.tachi_commit, false,
+						      "drm_event_reserve_init");
+		m->display = bpf_program__attach_kprobe(skel->progs.tachi_display, false,
+						       "drm_send_event_timestamp_locked");
+		if (m->commit && m->display)
+			return;
 	}
 	bpf_link__destroy(m->display);
 	bpf_link__destroy(m->commit);
@@ -945,8 +952,8 @@ static void monitor_start(struct monitors *m, struct scx_tachi *skel)
 	update_modes(m, skel, true);
 	if (bpf_program__fd(skel->progs.tachi_flip) < 0)
 		return;
-	m->flips = bpf_program__attach_raw_tracepoint(skel->progs.tachi_flip,
-						    "drm_vblank_event_delivered");
+	m->flips = bpf_program__attach_kprobe(skel->progs.tachi_flip, false,
+					      "drm_send_event_timestamp_locked");
 	if (!m->flips || libbpf_get_error(m->flips)) {
 		m->flips = NULL;
 		fprintf(stderr, "scx_tachi: DRM cadence unavailable, using wakeup policy\n");

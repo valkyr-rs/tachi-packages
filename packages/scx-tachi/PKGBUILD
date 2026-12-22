@@ -6,9 +6,13 @@
 # fastest on battery and in games where affinity permits. Remote searches
 # prefer active clusters. Work accounts for capacity and frequency.
 # Optional DRM, AGX and thermal inputs guide frame and batch scheduling.
+# A waking task interrupts background work before the app in front, takes a
+# fast core from it when only slow ones are idle, and queues level out.
+# Each core asks for the speed its work needs, and a task a real-time one
+# interrupts moves to an idle core.
 # scx_loader runs it when it is chosen in Control Centre.
 pkgname=scx-tachi
-pkgver=0.5.2
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Tachi's scheduler: BPFLand that follows the app you're using"
 arch=('aarch64')
@@ -35,7 +39,7 @@ check() {
   cd tree
   # Option values, topology and core ranking (from a made-up M4 Pro), and
   # what the scheduling code holds. Attaching needs root and Tachi's
-  # kernel: that is tested on a Tachi machine, not here.
+  # kernel: tests/live.sh does that, by hand on a test machine.
   tests/check.sh build/scx_tachi build/linked.bpf.o
 }
 

@@ -55,6 +55,14 @@ struct flip_timing {
  */
 struct counters {
 	u64 learned, redirected, avoided;
+	/* Moved to an idle CPU when a real-time task took theirs. */
+	u64 rescued;
+	/* Frames a game handed over, seen without the Vulkan loader. */
+	u64 handed;
+	/* Queued on a CPU with less to do. */
+	u64 levelled;
+	/* Fast cores taken from other work with only slow ones idle. */
+	u64 taken;
 	u64 cross_llc;
 	u64 frame_wakes;
 	/* Wakeups sent straight to an idle CPU. */
