@@ -18,14 +18,14 @@
 #   python3 data/makelogo.py tachi-branding/tachi-logo-512.png --name tachi --output-dir .
 # (tachi-logo-512.png sha256 2899e20f11efdce8ab9fda7a3b85edc897cea55f2136a69f0c4f0127c610183f)
 pkgname=aura
-pkgver=1.0.0b23
-pkgrel=2.1
+pkgver=1.0.0b23.1
+pkgrel=1.1
 pkgdesc='Aurora Silicon bootloader for Apple Silicon'
 arch=('aarch64')
 groups=('aurora-platform-apple-silicon')
 url='https://github.com/aurora-silicon/aura'
 license=('MIT' 'GPL-2.0-only')
-_commit=11f47bfdc777da4dbbc44524ffe83883099c4c5e
+_commit=0941b16483614897eaa40525ea19d15421e9be48
 _stage1_commit=11f47bfdc777da4dbbc44524ffe83883099c4c5e
 # 1 once the pinned source has no monitor (aura#77); prepare() checks it. Such an
 # aura moves the kernel into the CTXR window, so it requires a kernel built with
@@ -54,7 +54,7 @@ source=("aura::git+$url.git#commit=$_commit"
         tachi_48.bin
         tachi_128.bin
         tachi_256.bin)
-sha256sums=('SKIP' 'SKIP' '90902aa61de9605018638f7d6c4b18e8e8f1afc72775f70621278c319962a2e4' '5f5845c70e2f620c373e061a4feca5e07504e82e8873ddcac22ff4357d4ab055' 'd89f89a68105e4663bdf14bf9d4d70f3fad79538a4c566e8fae73c0b40a9be26'
+sha256sums=('SKIP' 'SKIP' '90902aa61de9605018638f7d6c4b18e8e8f1afc72775f70621278c319962a2e4' '7d08ee74c8de97b65b88b9a8736d4fa689a3f7d45e3fb81437aad9ef03229e08' 'd89f89a68105e4663bdf14bf9d4d70f3fad79538a4c566e8fae73c0b40a9be26'
             '734133084b321305c414f58d6b9f3a55ee177bf0f8d82e6f9ce748119050d1e8'
             '9d0d973d9eabda8036b974f356231bf9e3a4cb9bd6dbe404ebe469acbbe61830'
             '6d46e5649862444875b80ee5a267401a08613a1b92663820b87d3bde695dcb22')
