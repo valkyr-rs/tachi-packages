@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -185,6 +186,132 @@ static int game(int seconds)
 	return 0;
 }
 
+/* Two programs that take turns, begun on @slow unless it is 0: the messages
+ * they sent, or how many of a hundred were sent from a CPU below @slow. */
+static int turns(int seconds, int slow)
+{
+	int ask[2], answer[2];
+	long long n = 0, fast = 0, end;
+	char c = 0;
+
+	if (pipe(ask) || pipe(answer))
+		return 1;
+	if (slow)
+		place(slow);
+	if (!fork()) {
+		close(ask[1]);
+		for (int i = 0; slow && i < 1000; i++)
+			if (read(ask[0], &c, 1) != 1 || write(answer[1], &c, 1) != 1)
+				_exit(1);
+		place(-1);
+		while (read(ask[0], &c, 1) == 1 && write(answer[1], &c, 1) == 1)
+			;
+		_exit(0);
+	}
+	/* They are known to take turns by the time they may leave. */
+	for (int i = 0; slow && i < 1000; i++)
+		if (write(ask[1], &c, 1) != 1 || read(answer[0], &c, 1) != 1)
+			return 1;
+	place(-1);
+	for (end = now() + seconds * 1000 * MS; now() < end; n += 2) {
+		if (write(ask[1], &c, 1) != 1 || read(answer[0], &c, 1) != 1)
+			return 1;
+		if (sched_getcpu() < slow)
+			fast += 2;
+	}
+	printf("%lld\n", slow ? fast * 100 / n : n);
+	return 0;
+}
+
+static int larger(const void *a, const void *b)
+{
+	long long x = *(const long long *)a, y = *(const long long *)b;
+
+	return (x > y) - (x < y);
+}
+
+static void *pinned(void *arg)
+{
+	place((long)arg);
+	while (!stop)
+		;
+	return NULL;
+}
+
+/* Every CPU runs a program that has been alone there for long: how late one
+ * that wakes now and then gets one, in us, half of the time. */
+static int alone(int cpus, int wakes)
+{
+	long long late[100], next;
+	pthread_t thread;
+
+	if (wakes < 1 || wakes > 100)
+		return 1;
+	for (long i = 0; i < cpus; i++)
+		if (pthread_create(&thread, NULL, pinned, (void *)i))
+			return 1;
+	next = now();
+	for (int i = 0; i < wakes; i++) {
+		next += 60 * MS;
+		wait_until(next);
+		late[i] = now() - next;
+		spin(MS / 20);
+	}
+	qsort(late, wakes, sizeof(*late), larger);
+	printf("%lld\n", late[wakes / 2] / 1000);
+	return 0;
+}
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t begun = PTHREAD_COND_INITIALIZER;
+static int frame;
+
+static void *helper(void *arg)
+{
+	int seen = 0;
+
+	for (;;) {
+		pthread_mutex_lock(&lock);
+		while (frame == seen)
+			pthread_cond_wait(&begun, &lock);
+		seen = frame;
+		pthread_mutex_unlock(&lock);
+		spin(MS / 2);
+	}
+	return arg;
+}
+
+/* A game at a steady 125 frames a second with four helpers, and a program
+ * that never sleeps on every CPU: how many times a helper was woken. */
+static int steady(int cpus, int seconds)
+{
+	int frames = seconds * 125;
+	long long next;
+	pthread_t thread;
+
+	for (int i = 0; i < cpus; i++)
+		if (!fork()) {
+			prctl(PR_SET_PDEATHSIG, SIGKILL);
+			for (;;)
+				;
+		}
+	for (int i = 0; i < 4; i++)
+		if (pthread_create(&thread, NULL, helper, NULL))
+			return 1;
+	next = now();
+	for (int i = 0; i < frames; i++) {
+		next += 8 * MS;
+		wait_until(next);
+		spin(MS / 2);
+		pthread_mutex_lock(&lock);
+		frame++;
+		pthread_cond_broadcast(&begun);
+		pthread_mutex_unlock(&lock);
+	}
+	printf("%d\n", frames * 4);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	int a = argc > 2 ? atoi(argv[2]) : 0, b = argc > 3 ? atoi(argv[3]) : 0;
@@ -199,5 +326,11 @@ int main(int argc, char **argv)
 		return share(a, b);
 	if (!strcmp(argv[1], "game"))
 		return game(a);
+	if (!strcmp(argv[1], "turns"))
+		return turns(a, b);
+	if (!strcmp(argv[1], "alone"))
+		return alone(a, b);
+	if (!strcmp(argv[1], "steady"))
+		return steady(a, b);
 	return 2;
 }

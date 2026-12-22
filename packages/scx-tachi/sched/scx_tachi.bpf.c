@@ -141,6 +141,7 @@ const volatile bool no_focus;
 const volatile bool tiers_reversed;
 /* Online CPUs have a positive capacity, with 1024 for the fastest. */
 const volatile u32 cpu_capacity[MAX_CPUS];
+const volatile u32 slowest_capacity;
 /* Tachi: how many LLCs, the groups of cores that sleep together. */
 const volatile u32 nr_llcs;
 /* Tachi: updated by the loader on power and game events. */
@@ -300,7 +301,11 @@ struct task_ctx {
 	/* The task's scx tid or pid, for the CPU that pops its node. */
 	u64 id;
 	/* The CPU whose queue the node is in, see enum task_state. */
-	s32 queued_on;
+	s16 queued_on;
+	/* It wakes in a frame with time to spare: it interrupts nobody, see on_time(). */
+	bool patient;
+	/* How many frames in a row it had time to spare. */
+	u8 paced;
 	/*
 	 * The affinity of the task when it was queued: whether only its CPU
 	 * can run it, or every CPU can. A steal decides on these without
@@ -309,10 +314,12 @@ struct task_ctx {
 	bool pinned;
 	bool all_cpus;
 	u16 last_cpu;
-	u64 state;
+	u32 state;
 	/* What the task is dispatched with once popped. */
 	u32 slice; /* --slice-us allows at most one second. */
 	u32 moved_us;
+	/* When it last woke another task, or, while it sleeps, went to sleep. */
+	u32 woke_us;
 	u64 enq_flags;
 	/* The task's virtual time, in the clock of its home CPU. */
 	u64 vtime;
@@ -320,12 +327,14 @@ struct task_ctx {
 	 * The CPU whose clock @vtime is in, and whose load counts the task
 	 * while it is runnable.
 	 */
-	s32 home;
+	s16 home;
 	/*
 	 * The idle CPU ops.tick() found the task better off on, plus 1, for
 	 * its next enqueue to move it to; 0 for none.
 	 */
-	s32 target;
+	s16 target;
+	/* When the task began its frame, see on_time(). */
+	u32 frame_us;
 	/* The weight the home's load counts the task with, 0 while not runnable. */
 	u32 counted; /* nice weights fit in 17 bits */
 	u32 class_epoch;
@@ -342,12 +351,21 @@ struct task_ctx {
 	 * over its past sleeps: how long it runs at a time.
 	 */
 	u64 burst;
-	u64 burst_avg;
+	u32 burst_avg; /* at most a slice */
+	/*
+	 * How many times in a row it slept right after it woke another task,
+	 * whether it left its CPU to one since it got it, and whether it was
+	 * left one itself. See left_to().
+	 */
+	u8 gives;
+	bool gave, given;
 	/* It is queued to swap onto a better CPU: worse ones leave it. */
 	bool rotating;
 	u8 role;
 	u8 traits;
 	u8 short_runs;
+	/* How long it slept before its frame, in units of 131072 ns. */
+	u8 spare;
 	u32 work_ns; /* a whole burst's capacity-scaled service, averaged */
 	/*
 	 * Tachi: the task's app in front, hidden or neither, and whether it
@@ -1283,6 +1301,17 @@ static __noinline s32 pick_focus(const struct task_struct *p, s32 prev, int focu
 #define TAKES_NS		(250ULL * NSEC_PER_USEC)
 /* From how long a run on is an idle core of another cluster worth going to? */
 #define SPREADS_NS		(100ULL * NSEC_PER_USEC)
+/* A task that sleeps within this many microseconds of waking another, this
+ * many times in a row, will do so again, see left_to(). */
+#define GIVES_US		20
+#define GIVES			4
+/* A sleep this long is time to spare in a frame, and for so long is the frame
+ * early, in units of 1024 ns, see on_time(). */
+#define SPARE_US		3000
+#define PATIENT_US		2000
+#define PACED			8
+/* For how long a CPU is kept for a waking task that is to take it. */
+#define RESERVE_NS		(60ULL * NSEC_PER_USEC)
 #define NR_URGENT		7
 #define NR_SCREEN		4 /* the first of them draw the screen */
 
@@ -1939,6 +1968,96 @@ static __noinline s32 economic_cpu(const struct task_struct *p, s32 prev,
 static __noinline s32 outranked(const struct task_struct *p, s32 prev,
 				const task_ctx_t *tctx, u64 now);
 
+/*
+ * A program that draws at a steady rate, below what the machine could do,
+ * sleeps for a good part of every frame until a clock or the screen wakes it.
+ * Its helpers then need not take a core from other work: a little later is
+ * still in time, and the other work gets on. PACED such frames in a row show
+ * it, one without that sleep ends it, and a frame that is not done after
+ * PATIENT_US is no longer early. The sleep has to cover what a helper loses at
+ * most: a slice it waits for, and its work on the slowest core.
+ */
+static __noinline void frame_begins(task_ctx_t *tctx, u32 now)
+{
+	u32 slept = now - tctx->woke_us;
+
+	/* From here on, when it last woke another task: not yet. */
+	tctx->woke_us = 0;
+	if (slept < SPARE_US || slept > 40000 || now - tctx->frame_us > 40000)
+		tctx->paced = 0;
+	else if (tctx->paced < PACED)
+		tctx->paced++;
+	tctx->spare = MIN(slept >> 7, 255U);
+	tctx->frame_us = now;
+}
+
+static bool on_time(const task_ctx_t *tctx, const task_ctx_t *wctx, u32 now)
+{
+	u32 cap = slowest_capacity;
+	u64 loss = slice_ns;
+
+	if (wctx->paced < PACED || now - wctx->frame_us >= PATIENT_US ||
+	    tctx->typical_ns < TAKES_NS || tctx->urgent || leader(tctx) || tctx->frame)
+		return false;
+	if (cap && cap < 1024)
+		loss += (u64)tctx->typical_ns * (1024 - cap) / cap;
+	return loss < (u64)wctx->spare << 17;
+}
+
+/*
+ * The CPU of the task that wakes @p, if that task is about to sleep: two
+ * programs that send each other messages, or a thread that hands its work to
+ * the next one. @p is there as soon as the waker is gone, which takes less
+ * than to wake an idle CPU or to interrupt one, and leaves those alone. A
+ * task shows that it does so by having done it GIVES times in a row, see
+ * ops.quiescent(). It leaves its CPU to one task only, and if it goes on
+ * running after all, the tick makes it give way.
+ */
+static __noinline s32 left_to(const struct task_struct *p, s32 prev, task_ctx_t *tctx,
+			      u64 wake_flags, u64 now)
+{
+	task_ctx_t *wctx;
+	cpu_ctx_t *here;
+	s32 cpu;
+
+	if (!(wake_flags & SCX_WAKE_TTWU))
+		return -1;
+	if (in_interrupt()) {
+		frame_begins(tctx, now >> 10);
+		return -1;
+	}
+	wctx = try_lookup_task_ctx(bpf_get_current_task_btf());
+	if (!wctx || wctx == tctx)
+		return -1;
+	if (wctx->urgent)
+		frame_begins(tctx, now >> 10);
+	else
+		tctx->woke_us = 0;
+	wctx->woke_us = now >> 10;
+	tctx->patient = on_time(tctx, wctx, now >> 10);
+	if (wctx->gives < GIVES || wctx->gave || tctx->focus == FOCUS_HIDDEN || is_pinned(p))
+		return -1;
+	cpu = bpf_get_smp_processor_id();
+	here = cpu_ctx(cpu);
+	/* Whoever waits there already comes first, unless this is urgent. */
+	if (!here || !READ_ONCE(here->busy) || !allowed(p, cpu) ||
+	    scx_edq_nr_queued(&here->edq) > (goes_first(tctx, now) ? 1 : 0) ||
+	    scx_bpf_dsq_nr_queued(SCX_DSQ_LOCAL_ON | cpu))
+		return -1;
+	/* Where it is put otherwise: the app in front on a fast core, and with
+	 * Power Saver other work on a slow one. */
+	if (packing() && (fastest_core(cpu) ? sinks(tctx, now) : goes_fast(tctx, now)))
+		return -1;
+	/* Not to a slower core or a cold cache, unless it is done in no time. */
+	if (tctx->typical_ns >= SPREADS_NS &&
+	    (llc_of(cpu) != llc_of(prev) || tier_of(cpu) > tier_of(prev)))
+		return -1;
+	wctx->gave = true;
+	tctx->given = true;
+	COUNT(given);
+	return cpu;
+}
+
 /* Classification is updated by the caller before the idle check. */
 static __noinline s32 pick_idle_focus(const struct task_struct *p, s32 prev,
 				      task_ctx_t *tctx, u64 now)
@@ -2352,6 +2471,8 @@ static __noinline bool steal_from(s32 src, s32 dst)
 		 */
 		if (READ_ONCE(tctx->state) != TASK_ENQUEUED ||
 		    (tctx->rotating && tier_of(dst) > tier_of(src)) ||
+		    /* What runs there is about to sleep, see left_to(). */
+		    (tctx->given && (u32)(scx_bpf_now() >> 10) - tctx->wake_us < GIVES_US) ||
 		    (!no_focus && tctx->all_cpus && tctx->focus == FOCUS_HIDDEN &&
 		     !hidden_spills() && fastest_core(dst)) ||
 		    better_left(tctx, cctx, src, dst)) {
@@ -2615,18 +2736,40 @@ static u64 borrow(const struct task_struct *p, u64 clock, u64 vtime,
 /*
  * Would a task asking for @request take @cpu from what runs there: does that
  * task ask for more, is it past the time it is left alone for, and may @p
- * run there?
+ * run there? With @first the time does not count for work that matters less,
+ * see goes_first(): what waits for it there waits for a whole slice.
  */
 static bool wins(const struct task_struct *p, s32 cpu, u64 request, u64 now,
-		 bool restricted)
+		 bool restricted, bool first)
 {
 	cpu_ctx_t *there = cpu_ctx(cpu);
 
 	return there && there->running_request > request &&
 	       (no_focus || (!there->protected_run && !time_before(now, there->reserved_until) &&
-		(!time_before(now, there->finish_at) || there->finish_at - now > 60000))) &&
-	       !time_before(now, there->preempt_after) &&
+		(!time_before(now, there->finish_at) || there->finish_at - now > 80000))) &&
+	       ((first && !READ_ONCE(there->first)) ||
+		!time_before(now, there->preempt_after)) &&
 	       (!restricted || allowed(p, cpu));
+}
+
+/*
+ * Keep other waking tasks away from @cpu until this one is there. Tasks that
+ * wake at the same moment would choose the same CPU, and all but one wait
+ * there with others to take. False if another was first.
+ */
+static bool reserve(s32 cpu, u64 now)
+{
+	cpu_ctx_t *there = cpu_ctx(cpu);
+	u64 old;
+
+	if (no_focus || !there)
+		return true;
+	old = READ_ONCE(there->reserved_until);
+	if (!time_before(now, old) &&
+	    __sync_val_compare_and_swap(&there->reserved_until, old, now + RESERVE_NS) == old)
+		return true;
+	COUNT(avoided);
+	return false;
 }
 
 /* Does @cpu run the app in front, the screen, sound or a game? */
@@ -2661,7 +2804,7 @@ static __noinline s32 outranked(const struct task_struct *p, s32 prev,
 	u64 request;
 
 	if (no_preempt || no_vtime_borrowing || !n || !cpu_valid(prev) || is_pinned(p) ||
-	    tctx->typical_ns < TAKES_NS || conserving(now) || READ_ONCE(on_battery))
+	    tctx->typical_ns < TAKES_NS || tctx->patient || conserving(now) || READ_ONCE(on_battery))
 		return -1;
 	request = effective_request(tctx, now);
 	restricted = is_restricted(p) || uses_primary(p);
@@ -2673,7 +2816,7 @@ static __noinline s32 outranked(const struct task_struct *p, s32 prev,
 
 		if (!c || !fastest_core(cpu) || !READ_ONCE(c->busy) ||
 		    READ_ONCE(c->first) || scx_edq_nr_queued(&c->edq) ||
-		    !wins(p, cpu, request, now, restricted))
+		    !wins(p, cpu, request, now, restricted, true) || !reserve(cpu, now))
 			continue;
 		return cpu;
 	}
@@ -2719,15 +2862,8 @@ static __noinline s32 remote_target(const struct task_struct *p, s32 prev,
 		}
 	}
 	if (dst != prev) {
-		cpu_ctx_t *victim = cpu_ctx(dst);
-		if (!victim)
+		if (!reserve(dst, now))
 			return prev;
-		u64 old = READ_ONCE(victim->reserved_until);
-		if (time_before(now, old) ||
-		    __sync_val_compare_and_swap(&victim->reserved_until, old, now + 60000) != old) {
-			COUNT(avoided);
-			return prev;
-		}
 		COUNT(cross_llc);
 		COUNT(moved);
 	}
@@ -2799,7 +2935,7 @@ static __noinline s32 preempt_target(const struct task_struct *p, s32 prev)
 	u64 request, now;
 	task_ctx_t *tctx;
 	u32 i, base, len, start;
-	bool restricted;
+	bool restricted, first;
 	s32 spare = -1;
 
 	if (no_vtime_borrowing || is_pinned(p) || !cpu_valid(prev))
@@ -2812,13 +2948,17 @@ static __noinline s32 preempt_target(const struct task_struct *p, s32 prev)
 		COUNT(moved);
 		return tctx->takes - 1;
 	}
+	if (tctx->patient)
+		return shorter_queue(p, tctx, prev);
 	now = scx_bpf_now();
 	request = effective_request(tctx, now);
 	restricted = is_restricted(p) || uses_primary(p);
-	if (wins(p, prev, request, now, restricted)) {
-		if (!runs_first(prev))
+	first = goes_first(tctx, now);
+	if (wins(p, prev, request, now, restricted, first)) {
+		if (runs_first(prev))
+			spare = prev;
+		else if (reserve(prev, now))
 			return prev;
-		spare = prev;
 	} else if (!READ_ONCE(nr_long) && !tctx->frame) {
 		return prev;
 	}
@@ -2836,13 +2976,14 @@ static __noinline s32 preempt_target(const struct task_struct *p, s32 prev)
 			j -= len;
 		cpu = llc_cpus[idx(base + j)];
 
-		if (wins(p, cpu, request, now, restricted)) {
-			if (!runs_first(cpu)) {
+		if (wins(p, cpu, request, now, restricted, first)) {
+			if (runs_first(cpu)) {
+				if (spare < 0)
+					spare = cpu;
+			} else if (reserve(cpu, now)) {
 				COUNT(moved);
 				return cpu;
 			}
-			if (spare < 0)
-				spare = cpu;
 		}
 	}
 	s32 dst = remote_target(p, prev, tctx, request, now);
@@ -3045,6 +3186,14 @@ static __noinline s32 rotation_target(const struct task_struct *p, s32 src, u64 
  * nothing eligible queued has an earlier deadline. A task the tick is moving,
  * see balance_target(), goes through its enqueue instead.
  */
+/* It left its CPU to a task it woke, which still waits here, see left_to(). */
+static bool gives_way(const task_ctx_t *tctx, s32 cpu)
+{
+	cpu_ctx_t *here = cpu_ctx(cpu);
+
+	return tctx->gave && here && scx_edq_nr_queued(&here->edq);
+}
+
 static bool keep_running(struct task_struct *prev, s32 cpu, u64 *next_slice)
 {
 	u64 clock, vtime, request, deadline, head, now;
@@ -3056,7 +3205,7 @@ static bool keep_running(struct task_struct *prev, s32 cpu, u64 *next_slice)
 	    (!primary_all && !allowed(prev, cpu)))
 		return false;
 	tctx = try_lookup_task_ctx(prev);
-	if (!tctx || tctx->target || stays(prev) ||
+	if (!tctx || tctx->target || stays(prev) || gives_way(tctx, cpu) ||
 	    (!no_focus && tctx->focus == FOCUS_HIDDEN && fastest_core(cpu) &&
 	     hidden_scope(prev, tctx)))
 		return false;
@@ -3118,6 +3267,12 @@ s32 BPF_STRUCT_OPS(bpfland_select_cpu, struct task_struct *p, s32 prev_cpu,
 	}
 
 	prev_cpu = queue_home(p, prev_cpu);
+	if (tctx && !no_focus) {
+		tctx->given = tctx->patient = false;
+		cpu = left_to(p, prev_cpu, tctx, wake_flags, now);
+		if (cpu >= 0)
+			return cpu;
+	}
 	cpu = pick_idle_focus(p, prev_cpu, tctx, now);
 	if (cpu < 0) {
 		const struct cpumask *scope = hidden_scope(p, tctx);
@@ -3158,8 +3313,10 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 		refresh_class(p, tctx, now);
 		if (!wakeup && !(enq_flags & SCX_ENQ_REENQ))
 			tctx->frame = false;
-		else if (wakeup && !__COMPAT_is_enq_cpu_selected(enq_flags))
+		else if (wakeup && !__COMPAT_is_enq_cpu_selected(enq_flags)) {
 			frame_wake(tctx, now);
+			tctx->given = tctx->patient = false;
+		}
 	}
 	u64 slice = run_slice(tctx, now);
 	scope = hidden_scope(p, tctx);
@@ -3318,6 +3475,19 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	else if (time_before(ceiling, vtime))
 		vtime = ceiling;
 
+	/*
+	 * The app in front or a game, before other work, see below. It is picked
+	 * before what was queued here for long, too, unless it had more than
+	 * its share and what it may borrow: what draws and plays sound first, and
+	 * among its like the one that asks for less. A game's workers are
+	 * many, and take their turn with other work.
+	 */
+	bool first = wakeup && !no_focus && goes_first(tctx, now);
+	bool over = first && !READ_ONCE(here->first);
+	bool leads = first && (critical(tctx) || tctx->frame);
+	bool owed = first && !tctx->patient && (leads || tctx->role != WORKER) &&
+		    !time_before(clock, vtime);
+
 	/* A waking task may borrow virtual time, see borrow(). */
 	if (wakeup) {
 		u64 placed = borrow(p, clock, vtime, tctx, now);
@@ -3338,19 +3508,32 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	if (time_before(deadline, vtime))
 		vtime = deadline;
 	tctx->vtime = vtime;
+	if (owed) {
+		u64 early = clock - (leads ? 3 : 2) * lag_bound_ns + scale_inverse(p, request);
+
+		if (time_before(early, deadline))
+			deadline = early;
+	}
 	/* Set before the node is visible: worse CPUs leave it, see steal_from(). */
 	tctx->rotating = rotating;
 	if (rotating)
 		COUNT(rotated);
 	/* Snapshot before publishing the task to competing dispatchers. */
 	u64 guard = granularity(tctx, now);
-	bool takes = tctx->takes;
+	bool takes = tctx->takes, given = tctx->given;
 	tctx->takes = 0;
 	bool pressing = !no_focus && (tctx->frame || critical(tctx) || tctx->queue_us > 500);
 	queue_insert(p, tctx, cpu, slice, deadline, vtime, enq_flags);
 	/* That CPU may have found its queue empty a moment ago. */
 	if (cpu != scx_bpf_task_cpu(p))
 		scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
+	/* What runs there is about to sleep, or @p has time. */
+	if (given && wakeup)
+		return;
+	if (tctx->patient && wakeup) {
+		COUNT(early);
+		return;
+	}
 
 	/*
 	 * Wakeup preemption. The task running here was the eligible one with
@@ -3365,17 +3548,18 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	 * A CPU is also left alone for a while after a task starts running on
 	 * it, and after it is preempted. A task that takes the CPU gets to do
 	 * some work before the next one takes it, however many wake up in a
-	 * row, and the one waking waits for that long at most.
+	 * row, and the one waking waits for that long at most. Not so the
+	 * app in front or a game before other work.
 	 */
 	if (!no_preempt && wakeup && request < here->running_request &&
 	    (no_eligibility || !time_before(clock, vtime)) &&
 	    time_before(deadline, here->running_deadline) &&
-	    !time_before(now, here->preempt_after)) {
+	    (over || !time_before(now, here->preempt_after))) {
 		u64 old = READ_ONCE(here->preempt_after);
 		u64 end = READ_ONCE(here->finish_at);
 		if ((!no_focus && ((here->protected_run && !pressing) ||
 		    (time_before(now, end) && end - now < (pressing ? 20000 : 80000)))) ||
-		    time_before(now, old) ||
+		    (time_before(now, old) && !over) ||
 		    __sync_val_compare_and_swap(&here->preempt_after, old, now + guard) != old) {
 			COUNT(avoided);
 			if (!takes)
@@ -3484,6 +3668,27 @@ void BPF_STRUCT_OPS(bpfland_tick, struct task_struct *p)
 		speed_tick(cpu, here, tctx, now);
 	if (here && !time_before(now, here->finish_at))
 		look_again(here);
+	/*
+	 * What a waking task has to beat is what this one would be put back
+	 * with now. With the deadline it started with, a task alone on its CPU
+	 * for some 20 ms could not be interrupted: the app in front waited for
+	 * the end of its slice.
+	 */
+	if (here && !no_focus) {
+		u64 ran = now - tctx->started_at;
+
+		if (here->cap && here->cap < 1024)
+			ran = ran * here->cap / 1024;
+		here->running_deadline = tctx->vtime +
+			scale_inverse(p, ran + here->running_request);
+	}
+	/* It did not sleep after all: the other one's turn, and an idle CPU is
+	 * told to come for this one. */
+	if (gives_way(tctx, cpu)) {
+		tctx->gives = 0;
+		scx_bpf_task_set_slice(p, 0);
+		return;
+	}
 	/*
 	 * Only a task that does not sleep is moved: one that does is placed
 	 * again at its next wakeup, and chasing it would cost its cache for
@@ -3608,6 +3813,7 @@ void BPF_STRUCT_OPS(bpfland_running, struct task_struct *p)
 	/* The CPU the task runs on is not always the one it was queued on. */
 	rehome(tctx, cpu);
 	tctx->started_at = now;
+	tctx->gave = false;
 
 	/* How long it has run on worse CPUs, see rotate_due(). */
 	tctx->rotating = false;
@@ -3690,6 +3896,14 @@ void BPF_STRUCT_OPS(bpfland_quiescent, struct task_struct *p, u64 deq_flags)
 		u64 burst = MIN(tctx->burst, slice_ns);
 
 		if (!no_focus) {
+			/* Did it sleep right after it woke another? See left_to(). */
+			if (tctx->woke_us) {
+				if ((u32)(scx_bpf_now() >> 10) - tctx->woke_us <= GIVES_US)
+					tctx->gives = MIN(tctx->gives + 1, GIVES);
+				else
+					tctx->gives = 0;
+			}
+			tctx->woke_us = scx_bpf_now() >> 10;
 			u32 elapsed = MIN(tctx->elapsed_ns, 16000000U);
 			u32 work = MIN(tctx->burst, 16000000ULL);
 			if (work)
@@ -3704,7 +3918,7 @@ void BPF_STRUCT_OPS(bpfland_quiescent, struct task_struct *p, u64 deq_flags)
 			tctx->elapsed_ns = tctx->fanout = 0;
 			tctx->frame = false;
 		}
-		tctx->burst_avg = (tctx->burst_avg * 3 + burst) / 4;
+		tctx->burst_avg = (tctx->burst_avg * 3ULL + burst) / 4;
 		tctx->burst = 0;
 		if (rotate_ns)
 			tctx->upper_at = 0;
@@ -3732,7 +3946,7 @@ void BPF_STRUCT_OPS(bpfland_dequeue, struct task_struct *p, u64 deq_flags)
 {
 	task_ctx_t *tctx;
 	cpu_ctx_t *cctx;
-	u64 state;
+	u32 state;
 
 	tctx = try_lookup_task_ctx(p);
 	if (!tctx)
@@ -3825,7 +4039,7 @@ void BPF_STRUCT_OPS(bpfland_dump_task, struct scx_dump_ctx *dctx, struct task_st
 
 	if (!tctx)
 		return;
-	scx_bpf_dump("bpfland state=%llu queued_on=%d hold=%d vtime=%llu home=%d request=%llu",
+	scx_bpf_dump("bpfland state=%u queued_on=%d hold=%d vtime=%llu home=%d request=%llu",
 		     tctx->state, tctx->queued_on, tctx->node.holdcnt, tctx->vtime,
 		     tctx->home, task_request(tctx));
 }

@@ -747,6 +747,9 @@ static struct scx_tachi *open_and_load(bool observers)
 		skel->rodata->core_cpus[i] = T.cores.cpus[i];
 		skel->rodata->cpu_queued_bit[i] = bits[i];
 		skel->rodata->cpu_capacity[i] = T.online[i] ? capacity_of((int)i) : 0;
+		if (T.online[i] && (!skel->rodata->slowest_capacity ||
+		    skel->rodata->cpu_capacity[i] < skel->rodata->slowest_capacity))
+			skel->rodata->slowest_capacity = skel->rodata->cpu_capacity[i];
 	}
 
 	tid = __COMPAT_ENUM_OR_ZERO("scx_ops_flags", "SCX_OPS_TID_TO_TASK");
@@ -800,6 +803,8 @@ static void print_counters(struct scx_tachi *skel)
 			sum.avoided += per[i].avoided;
 			sum.rescued += per[i].rescued;
 			sum.taken += per[i].taken;
+			sum.given += per[i].given;
+			sum.early += per[i].early;
 			sum.levelled += per[i].levelled;
 			sum.handed += per[i].handed;
 			sum.cross_llc += per[i].cross_llc;
@@ -822,7 +827,7 @@ static void print_counters(struct scx_tachi *skel)
 		printf("direct=%llu borrowed=%llu moved=%llu missed=%llu preempts=%llu steals=%llu "
 		       "balanced=%llu rotated=%llu front=%llu hidden=%llu chained=%llu promoted=%llu "
 		       "demoted=%llu move_failed=%llu cross_llc=%llu frame_wakes=%llu gpu_busy=%d thermal=%d saver=%d "
-		       "learned=%llu energy_picks=%llu avoided=%llu rescued=%llu taken=%llu handed=%llu levelled=%llu crtc=%u\n",
+		       "learned=%llu energy_picks=%llu avoided=%llu rescued=%llu taken=%llu given=%llu early=%llu handed=%llu levelled=%llu crtc=%u\n",
 		       (unsigned long long)sum.direct, (unsigned long long)sum.borrowed,
 		       (unsigned long long)sum.moved, (unsigned long long)sum.missed,
 		       (unsigned long long)sum.preempts, (unsigned long long)sum.steals,
@@ -834,7 +839,9 @@ static void print_counters(struct scx_tachi *skel)
 		       skel->bss->gpu_busy, skel->bss->heat_limited, skel->bss->live_saver || opt.powersave,
 		       (unsigned long long)sum.learned, (unsigned long long)sum.redirected,
 		       (unsigned long long)sum.avoided, (unsigned long long)sum.rescued,
-		       (unsigned long long)sum.taken, (unsigned long long)sum.handed,
+		       (unsigned long long)sum.taken, (unsigned long long)sum.given,
+		       (unsigned long long)sum.early,
+		       (unsigned long long)sum.handed,
 		       (unsigned long long)sum.levelled,
 		       skel->bss->display_id);
 		fflush(stdout);

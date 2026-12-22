@@ -1,4 +1,4 @@
-# Tachi Scheduler 0.6
+# Tachi Scheduler 0.7
 
 Tachi remains an opt-in scheduler in Control Centre. The default LAVD configuration and the kernel fallback are unchanged.
 
@@ -14,6 +14,9 @@ Tachi remains an opt-in scheduler in Control Centre. The default LAVD configurat
 - With only slow cores idle, the app in front and a game's key threads take a fast core from work that matters less, and that work moves to the slow one (`outranked()`). Not for runs under 0.25 ms, on battery, in Power Saver, or near the heat limit. An idle slow core leaves such a thread in a fast core's queue when it would be done sooner waiting there (`better_left()`). The comparison of finishing times comes from LAVD's `comp_time_gain`; the code is Tachi's own.
 - When its own cluster is busy and another has an idle core, ordinary work that runs for 0.1 ms or longer goes there instead of interrupting somebody. Not on battery, in Power Saver, or near the heat limit.
 - With every core busy, a task about to queue compares its core's load with two others picked at random and joins the shortest queue (`shorter_queue()`). Idle cores already took work from long queues, but nothing evened out queues while all cores were busy, and one thread in a crowd got a third of another's share.
+- A task that sleeps right after it wakes another, four times in a row, leaves its core to the next one it wakes (`left_to()`): programs that send each other messages, or threads that hand work on. That takes less than waking an idle core or interrupting one, and leaves both alone. If the task goes on running after all, the tick makes it give way.
+- Tasks that wake at the same moment each claim the core they are to take, so that two do not choose the same one. The app in front, the screen, sound and a game do not wait for the time other work is left alone for after it starts, nor behind what was queued there for long.
+- A game or app that draws at a steady rate and sleeps for 3 ms or more of each frame has time to spare. For the first 2 ms of such a frame its helpers use idle cores and wait for others instead of interrupting (`on_time()`), and the work behind the game gets on. Later in the frame, or in one without that sleep, they interrupt as before. The threads that draw, play sound or read input always do.
 - When a real-time task (sound, for example) takes a core, the task it interrupts moves to an idle core. With none idle it goes on where it was, first in line.
 - Default slices range from 0.5 to 4 ms. The ordinary slice is 1.6 ms. Explicit slice, granularity and borrowing options fix their respective settings. The existing `--no-focus` comparison mode disables Tachi policy.
 

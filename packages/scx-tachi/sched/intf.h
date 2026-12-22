@@ -63,6 +63,10 @@ struct counters {
 	u64 levelled;
 	/* Fast cores taken from other work with only slow ones idle. */
 	u64 taken;
+	/* Woken on the CPU of a task that was about to sleep. */
+	u64 given;
+	/* A steady game's helpers that waited, their frame being early. */
+	u64 early;
 	u64 cross_llc;
 	u64 frame_wakes;
 	/* Wakeups sent straight to an idle CPU. */
