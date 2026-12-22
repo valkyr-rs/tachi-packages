@@ -262,6 +262,44 @@ static int alone(int cpus, int wakes)
 	return 0;
 }
 
+static void *pausing(void *arg)
+{
+	long long next, cpu = (long)arg;
+
+	place(cpu);
+	/* Four of them pause, one after the other; the rest never do. */
+	for (next = (now() / (27 * MS) + 1) * 27 * MS + cpu * 27 * MS / 40; !stop; next += 27 * MS / 10) {
+		if (cpu < 4)
+			wait_until(next);
+		spin(2 * MS);
+	}
+	return NULL;
+}
+
+/* The fast cores, those below @fast_end, run work that pauses for less than a
+ * tick, and one program that never sleeps has the slow ones to itself: how
+ * much of its time it gets in those pauses, in % of its time. */
+static int pauses(int fast_end, int seconds)
+{
+	long long begun, last, t, fast = 0;
+	pthread_t thread;
+
+	for (long i = 0; i < fast_end; i++)
+		if (pthread_create(&thread, NULL, pausing, (void *)i))
+			return 1;
+	place(fast_end);
+	spin(100 * MS);
+	place(-1);
+	for (begun = last = now(); last - begun < seconds * 1000 * MS; last = t) {
+		t = now();
+		/* A longer step was no time of its own. */
+		if (sched_getcpu() < fast_end && t - last < MS / 20)
+			fast += t - last;
+	}
+	printf("%lld\n", fast * 100 / (last - begun));
+	return 0;
+}
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t begun = PTHREAD_COND_INITIALIZER;
 static int frame;
@@ -330,6 +368,8 @@ int main(int argc, char **argv)
 		return turns(a, b);
 	if (!strcmp(argv[1], "alone"))
 		return alone(a, b);
+	if (!strcmp(argv[1], "pauses"))
+		return pauses(a, b);
 	if (!strcmp(argv[1], "steady"))
 		return steady(a, b);
 	return 2;

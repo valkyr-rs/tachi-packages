@@ -14,7 +14,7 @@
 # interrupts moves to an idle core.
 # scx_loader runs it when it is chosen in Control Centre.
 pkgname=scx-tachi
-pkgver=0.7.0
+pkgver=0.8.0
 pkgrel=1
 pkgdesc="Tachi's scheduler: BPFLand that follows the app you're using"
 arch=('aarch64')

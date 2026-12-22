@@ -805,6 +805,7 @@ static void print_counters(struct scx_tachi *skel)
 			sum.taken += per[i].taken;
 			sum.given += per[i].given;
 			sum.early += per[i].early;
+			sum.called += per[i].called;
 			sum.levelled += per[i].levelled;
 			sum.handed += per[i].handed;
 			sum.cross_llc += per[i].cross_llc;
@@ -827,7 +828,7 @@ static void print_counters(struct scx_tachi *skel)
 		printf("direct=%llu borrowed=%llu moved=%llu missed=%llu preempts=%llu steals=%llu "
 		       "balanced=%llu rotated=%llu front=%llu hidden=%llu chained=%llu promoted=%llu "
 		       "demoted=%llu move_failed=%llu cross_llc=%llu frame_wakes=%llu gpu_busy=%d thermal=%d saver=%d "
-		       "learned=%llu energy_picks=%llu avoided=%llu rescued=%llu taken=%llu given=%llu early=%llu handed=%llu levelled=%llu crtc=%u\n",
+		       "learned=%llu energy_picks=%llu avoided=%llu rescued=%llu taken=%llu given=%llu early=%llu called=%llu handed=%llu levelled=%llu crtc=%u\n",
 		       (unsigned long long)sum.direct, (unsigned long long)sum.borrowed,
 		       (unsigned long long)sum.moved, (unsigned long long)sum.missed,
 		       (unsigned long long)sum.preempts, (unsigned long long)sum.steals,
@@ -841,6 +842,7 @@ static void print_counters(struct scx_tachi *skel)
 		       (unsigned long long)sum.avoided, (unsigned long long)sum.rescued,
 		       (unsigned long long)sum.taken, (unsigned long long)sum.given,
 		       (unsigned long long)sum.early,
+		       (unsigned long long)sum.called,
 		       (unsigned long long)sum.handed,
 		       (unsigned long long)sum.levelled,
 		       skel->bss->display_id);

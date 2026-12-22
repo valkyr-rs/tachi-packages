@@ -31,6 +31,9 @@ cluster 0 $((slow - 1)) 1024; cluster $slow $((n - 1)) 486
 
 start --sysfs "$t/sys" --stats 1
 ok "busy work leaves a slow core for an idle fast one, ms" "$("$t/live" climb "$slow" "$slow")" -lt 100
+ok "it gets a fast core that pauses for less than a tick, % of its time" "$("$t/live" pauses "$slow" 3)" -gt 60
+sleep 1.2
+ok "the fast core calls for it, times" "$(counted called)" -gt 5
 for ms in 2 5 20; do
   # The host of a virtual machine stops a CPU now and then, for as long: again, then.
   for try in 1 2 3; do still=$("$t/live" interrupted $ms 15); [ "${still:-9999}" -lt $((ms * 1000 / 2 + 500)) ] && break; done
