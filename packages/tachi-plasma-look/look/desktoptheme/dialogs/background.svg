@@ -137,21 +137,21 @@
   <path id="mask-bottomright" d="m 95.999977,54.00002 c 6.647993,0 11.999993,-5.352 11.999993,-12 h -8 -1.999997 -1.999996 v 2 8 z" style="stroke-width:1" />
   <path id="mask-topright" d="m 107.99997,22.000023 c 0,-6.648 -5.352,-12 -11.999993,-12 v 8 2 2 h 1.999996 7.999997 z" style="stroke-width:1" />
   <g transform="matrix(0.625,0,0,1,10.125014,-900.35998)" id="top">
-    <rect class="ColorScheme-Background" transform="matrix(0,-1,-1,0,0,0)" x="-922.35999" y="-51" width="12.000014" height="32" id="rect42" fill="currentColor" opacity="0.6" />
+    <rect class="ColorScheme-Background" transform="matrix(0,-1,-1,0,0,0)" x="-922.35999" y="-51" width="12.000014" height="32" id="rect42" fill="currentColor" opacity="0.95" />
   </g>
   <g transform="matrix(1.3333333,0,0,1.3333333,-3.333318,-1199.8133)" id="topleft">
-    <path id="path55" d="m 19,907.36 c -4.986,0 -9,4.014 -9,9 h 6 1.5 1.5 v -1.5 -6 z" inkscape:connector-curvature="0" class="ColorScheme-Background" fill="currentColor" opacity="0.6" />
+    <path id="path55" d="m 19,907.36 c -4.986,0 -9,4.014 -9,9 h 6 1.5 1.5 v -1.5 -6 z" inkscape:connector-curvature="0" class="ColorScheme-Background" fill="currentColor" opacity="0.95" />
   </g>
   <g transform="matrix(0.625,0,0,1,10.125015,-900.35999)" id="bottom">
-    <rect class="ColorScheme-Background" transform="rotate(90)" x="942.35999" y="-51" width="11.999986" height="32" id="rect69" fill="currentColor" opacity="0.6" />
+    <rect class="ColorScheme-Background" transform="rotate(90)" x="942.35999" y="-51" width="11.999986" height="32" id="rect69" fill="currentColor" opacity="0.95" />
   </g>
   <g transform="matrix(1,0,0,0.62499908,2.000015,-550.72414)" id="left">
-    <rect class="ColorScheme-Background" transform="scale(-1,1)" x="-20.000015" y="916.35999" width="12.000014" height="32" id="rect96" fill="currentColor" opacity="0.6" />
+    <rect class="ColorScheme-Background" transform="scale(-1,1)" x="-20.000015" y="916.35999" width="12.000014" height="32" id="rect96" fill="currentColor" opacity="0.95" />
   </g>
   <g transform="matrix(1,0,0,0.62499908,-2.999985,-550.72414)" id="right">
-    <rect class="ColorScheme-Background" x="45" y="916.35999" width="12" height="32" id="rect101" fill="currentColor" opacity="0.6" />
+    <rect class="ColorScheme-Background" x="45" y="916.35999" width="12" height="32" id="rect101" fill="currentColor" opacity="0.95" />
   </g>
-  <rect x="22.000031" y="22.000017" width="19.999971" height="19.999971" id="center" fill="currentColor" class="ColorScheme-Background" opacity="0.6" />
+  <rect x="22.000031" y="22.000017" width="19.999971" height="19.999971" id="center" fill="currentColor" class="ColorScheme-Background" opacity="0.95" />
   <rect height="12.000032" width="4.0000153" y="10" x="30" id="hint-top-margin" style="fill:#ff00ff;stroke-width:1" />
   <rect height="11.999954" width="3.9999847" y="42.000027" x="30.000015" id="hint-bottom-margin" style="fill:#ff00ff;stroke-width:1" />
   <rect height="1" width="4" y="-54" x="30.000004" transform="rotate(90)" id="hint-right-margin" style="fill:#ff00ff;stroke-width:1" />

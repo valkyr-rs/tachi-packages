@@ -1,5 +1,6 @@
 # Aurora's 6.8.4.aurora1-6 with Tachi's allocator limit (0004-bound-allocator-
-# arenas.patch, applied last). Built against libdisplay-info 0.4; the
+# arenas.patch) and HDR colour profiles that keep dark shades (0009, for Control
+# Centre's display calibration), applied last. Built against libdisplay-info 0.4; the
 # dependency names that release (each 0.x has its own soname, and Arch's package
 # doesn't declare it), so pacman refuses a mismatched library instead of leaving
 # a desktop that can't start.
@@ -12,7 +13,7 @@ _pkgname=kwin
 _tag=6.8.4
 pkgver=6.8.4.aurora1
 _dirver=$(echo $_tag | cut -d. -f1-3)
-pkgrel=6.1
+pkgrel=6.2
 pkgdesc='An easy to use, but flexible, Wayland compositor, with an ambient white point'
 arch=(aarch64)
 url='https://kde.org/plasma-desktop/'
@@ -114,6 +115,7 @@ source=(
   0007-map-xf86info.patch
   0008-drm-bound-presentation-repair.patch
   0004-bound-allocator-arenas.patch
+  0009-tachi-hdr-profile.patch
 )
 sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
             '82e522e47e8eb316a6a4c75c602c32226687678d21267889bf6066900022c8f2'
@@ -125,7 +127,8 @@ sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
             '8c7551b917b6b76162251b267a6207da28a5fa2c03999a07b6934eabd64e8422'
             '4e6bd45a87b1e155d9be5ff414269140cc3f59a14caadd907e0cc2ba7eefb7c7'
             '3662d3a8d4bf2191e7071c81d5c94fb9567dbda8e2f6fef40f123e78e0589d0f'
-            '8fba524eb64d9698b0eaf63c7a9caae95b4d216b1ad9179484827313ae5ca7b2')
+            '8fba524eb64d9698b0eaf63c7a9caae95b4d216b1ad9179484827313ae5ca7b2'
+            '2a00fe4e116c7d352a4bf19f47dbdd1ddce9126c9063fc794da821a5dfd72855')
 prepare() {
   cd $_pkgname-$_tag
   patch -Np1 -i ../610e4f3b0fa4c97838f28c981321e8ec2068aef2.patch
@@ -138,6 +141,7 @@ prepare() {
   patch -Np1 -F0 -i ../0007-map-xf86info.patch
   patch -Np1 -F0 -i ../0008-drm-bound-presentation-repair.patch
   patch -Np1 -i ../0004-bound-allocator-arenas.patch
+  patch -Np1 -F0 -i ../0009-tachi-hdr-profile.patch
 }
 
 build() {

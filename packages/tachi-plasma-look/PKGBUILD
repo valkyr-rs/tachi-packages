@@ -3,7 +3,7 @@
 # window frames with title bars that match the windows.
 pkgname=tachi-plasma-look
 pkgver=1
-pkgrel=15
+pkgrel=16
 pkgdesc="Tachi's Plasma look-and-feel, colours and bar layout"
 arch=('any')
 license=('GPL-2.0-or-later')
