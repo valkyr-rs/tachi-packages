@@ -9,7 +9,7 @@ make it every disk's default (the elevator.c change); Tachi picks disk
 schedulers with udev rules.
 
 diff --git a/block/Kconfig.iosched b/block/Kconfig.iosched
-index 27f11320b8..e98585dd83 100644
+index 27f1132..dfb3c62 100644
 --- a/block/Kconfig.iosched
 +++ b/block/Kconfig.iosched
 @@ -16,6 +16,13 @@ config MQ_IOSCHED_KYBER
@@ -27,6 +27,7 @@ index 27f11320b8..e98585dd83 100644
  	tristate "BFQ I/O scheduler"
  	select BLK_ICQ
 diff --git a/block/Makefile b/block/Makefile
+index e7bd320..3953920 100644
 --- a/block/Makefile
 +++ b/block/Makefile
 @@ -25,6 +25,7 @@ obj-$(CONFIG_BLK_CGROUP_IOLATENCY)	+= blk-iolatency.o
@@ -39,7 +40,7 @@ diff --git a/block/Makefile b/block/Makefile
  
 diff --git a/block/adios.c b/block/adios.c
 new file mode 100644
-index 0000000000..e55d966a6d
+index 0000000..e55d966
 --- /dev/null
 +++ b/block/adios.c
 @@ -0,0 +1,1986 @@

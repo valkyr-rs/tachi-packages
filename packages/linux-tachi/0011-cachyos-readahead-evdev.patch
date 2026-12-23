@@ -71,10 +71,10 @@ index 3e049bc..a6f2859 100644
  }
  
 diff --git a/include/linux/pagemap.h b/include/linux/pagemap.h
-index c3d06f5..b26477e 100644
+index 56dc8c0..56ee806 100644
 --- a/include/linux/pagemap.h
 +++ b/include/linux/pagemap.h
-@@ -1428,7 +1428,7 @@ struct readahead_control {
+@@ -1425,7 +1425,7 @@ struct readahead_control {
  		._index = i,						\
  	}
  

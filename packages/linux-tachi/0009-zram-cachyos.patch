@@ -23,7 +23,7 @@ Squashed from CachyOS's kernel tree (github.com/CachyOS/linux), commits:
   zram: fix quadratic writeback bitmap search (Sergey Senozhatsky)
   zram: lz4/lz4hc: accept dictionaries of more than 64 KiB (Josef Bacik)
 
-Base: aurora-silicon/linux f4f752fa2407b062dbf867f2145dc702fbfcb73d
+Base: aurora-silicon/linux 963c497ef6b6e42fd40e8ff03d91edac632baf95
 
 diff --git a/drivers/block/zram/backend_842.c b/drivers/block/zram/backend_842.c
 index 3846a04..f911cd1 100644

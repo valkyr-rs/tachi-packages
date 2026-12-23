@@ -1,8 +1,8 @@
 # Brave Origin (Brave without Rewards, Wallet, VPN or Leo), from Brave's
 # own Linux arm64 release, as Tachi's default browser.
 pkgname=brave-origin
-pkgver=1.101.66
-pkgrel=4
+pkgver=1.101.68
+pkgrel=1
 pkgdesc='Brave Origin web browser (official arm64 build)'
 arch=('aarch64')
 license=('MPL-2.0')
@@ -16,7 +16,7 @@ source=("https://github.com/brave/brave-browser/releases/download/v$pkgver/brave
         'brave-origin' 'brave-origin.desktop')
 noextract=("brave-origin-$pkgver-linux-arm64.zip")
 # The zip's sum matches Brave's published .sha256 for this release.
-sha256sums=('4787d8d073f888da8c7693d93bf174988492c94158ed6467d2b0f05490b63866'
+sha256sums=('6bf9123fa6b429cef6dd0b69594961c9a9e607ee23cc2372ece61305ee01e533'
             '7ace248a52f5f2046d91b45cd0959d1b543f2e7c0f535a56a079cca8d43d03e0'
             '6d827cd0f4bd64a6ffb6a76ed5637a76ca3ac7ff0289d271ebbba2df86c08af9')
 

@@ -56,10 +56,10 @@ Signed-off-by: Jens Axboe <axboe@kernel.dk>
  1 file changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/block/loop.c b/drivers/block/loop.c
-index 3a48e5c49..08130d974 100644
+index a3325ce..0c84eb7 100644
 --- a/drivers/block/loop.c
 +++ b/drivers/block/loop.c
-@@ -1050,14 +1050,16 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
+@@ -986,14 +986,16 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,
  	if (error)
  		goto out_unlock;
  
@@ -81,6 +81,3 @@ index 3a48e5c49..08130d974 100644
  	loop_sysfs_init(lo);
  
  	size = lo_calculate_size(lo, file);
--- 
-2.54.0 (Apple Git-157)
-

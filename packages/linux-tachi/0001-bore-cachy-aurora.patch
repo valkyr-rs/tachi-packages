@@ -4,7 +4,7 @@ Upstream: https://github.com/CachyOS/kernel-patches
   commit fa940361a8192a92a08a0b5199deb06b26955265, 7.4/sched/0001-bore-cachy.patch
   sha256 6c9002da1f726f40f4e56be2565d343e72b15c20b99f2a2edc55d0e48815ccaf
   "6.18/7.3/7.4: Update BORE to 7.0.4"
-Base: aurora-silicon/linux f4f752fa2407b062dbf867f2145dc702fbfcb73d
+Base: aurora-silicon/linux 963c497ef6b6e42fd40e8ff03d91edac632baf95
 
 Changes from upstream, all in kernel/sched/fair.c:
 - base slice: CachyOS's CONFIG_CACHY variants are not in this tree, so the

@@ -5,7 +5,7 @@ congestion control" by Oleksandr Natalenko, from Google's BBRv3, and
 52d4c20f2804 "bbr: Fix bbr name to bbr3" by Peter Jung), squashed. One
 hunk in net/ipv4/tcp_minisocks.c is placed after a line 7.4 added.
 
-Base: aurora-silicon/linux f4f752fa2407b062dbf867f2145dc702fbfcb73d
+Base: aurora-silicon/linux 963c497ef6b6e42fd40e8ff03d91edac632baf95
 
 diff --git a/include/linux/tcp.h b/include/linux/tcp.h
 index d4b07fb..7d0332e 100644
