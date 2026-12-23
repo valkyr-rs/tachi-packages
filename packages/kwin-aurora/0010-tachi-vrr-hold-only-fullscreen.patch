@@ -1,0 +1,25 @@
+Subject: [PATCH] renderloop: let only full-screen windows hold back other repaints
+
+With variable refresh on, the active window sets the pace of the screen as
+soon as it draws 30 frames a second or more. Everything else (the pointer,
+the panel, menus, other windows) then waits for that window's next frame,
+or for a 33 ms timer.
+
+KWin's own Automatic setting turns variable refresh on only for a window
+that asks for it: a full-screen one, or one with an Adaptive Sync window
+rule. Tachi sets it to Always on MacBook Pro screens, so a video playing in
+a browser window made the pointer and menus run at the video's rate.
+
+Ask the same question here. Full-screen games and video keep the hold and
+their even frame pacing, and a window rule still gives it to a windowed game.
+---
+--- a/src/core/renderloop.cpp
++++ b/src/core/renderloop.cpp
+@@ -332,6 +332,7 @@
+     }
+ 
+     const bool control = activeWindow
++        && activeWindow->wantsAdaptiveSync()
+         && activeWindow->frameGeometry().intersects(logical->geometryF())
+         && activeWindow->surfaceItem()
+         && activeWindow->surfaceItem()->recursiveFrameTimeEstimation().transform([](const auto t) {

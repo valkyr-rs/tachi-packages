@@ -3,7 +3,7 @@
 # window frames with title bars that match the windows.
 pkgname=tachi-plasma-look
 pkgver=1
-pkgrel=16
+pkgrel=17
 pkgdesc="Tachi's Plasma look-and-feel, colours and bar layout"
 arch=('any')
 license=('GPL-2.0-or-later')
@@ -101,7 +101,7 @@ package() {
   } > "$pkgdir/etc/xdg/kdeglobals"
   install -Dm644 "$startdir/look/breezerc" "$pkgdir/etc/xdg/breezerc"
   install -Dm644 "$startdir/look/kwinrc" "$pkgdir/etc/xdg/kwinrc"
-  # Trackpads scroll like macOS (natural scrolling).
+  # Trackpads scroll like macOS (natural scrolling); held keys repeat sooner.
   install -Dm644 "$startdir/look/kcminputrc" "$pkgdir/etc/xdg/kcminputrc"
   install -Dm644 "$startdir/look/klaunchrc" "$pkgdir/etc/xdg/klaunchrc"
   install -Dm644 "$startdir/look/kwinrulesrc" "$pkgdir/etc/xdg/kwinrulesrc"

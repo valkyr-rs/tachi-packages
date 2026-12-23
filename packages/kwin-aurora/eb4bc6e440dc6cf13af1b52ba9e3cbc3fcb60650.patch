@@ -1,0 +1,44 @@
+From eb4bc6e440dc6cf13af1b52ba9e3cbc3fcb60650 Mon Sep 17 00:00:00 2001
+From: Vlad Zahorodnii <vlad.zahorodnii@kde.org>
+Date: Wed, 16 Dec 2026 09:41:19 +0000
+Subject: [PATCH] scene/item: remove child before scheduling repaint in
+ removeChild()
+
+When ~Item() calls removeChild(), the child is still in m_childItems
+when scheduleRepaint() runs even though its subclass is already
+destroyed. On 6.8 that causes a SIGFPE crash with VRR on. This specific
+issue doesn't happen on master anymore since 931504e93ded, but we still
+shouldn't leave a dying child in m_childItems during scheduleRepaint().
+
+BUG: 530163
+
+
+(cherry picked from commit f0992e2c85981f94316d663377bb04f4859896d2)
+
+Co-authored-by: Lewis Lakerink <lewis@retsim.com>
+---
+ src/scene/item.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/scene/item.cpp b/src/scene/item.cpp
+index 816dac6711d..38d982f6235 100644
+--- a/src/scene/item.cpp
++++ b/src/scene/item.cpp
+@@ -126,11 +126,13 @@ void Item::addChild(Item *item)
+ void Item::removeChild(Item *item)
+ {
+     Q_ASSERT(m_childItems.contains(item));
+-    scheduleRepaint(item->transform().mapRect(item->boundingRect()).translated(item->position()));
++    const RectF repaintRect = item->transform().mapRect(item->boundingRect()).translated(item->position());
+ 
+     m_childItems.removeOne(item);
+     markSortedChildItemsDirty();
+ 
++    scheduleRepaint(repaintRect);
++
+     updateBoundingRect();
+ 
+     Q_EMIT childRemoved(item);
+-- 
+GitLab
+

@@ -9,7 +9,7 @@
 
 _auroraver=7.4.0
 _aurorarel=2
-pkgrel=2.1
+pkgrel=2.2
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
@@ -80,6 +80,8 @@ source=(validate-config.py "linux-${_commit}.tar.gz::https://codeload.github.com
         "0009-zram-cachyos.patch"
         "0011-cachyos-readahead-evdev.patch"
         "0012-adios-io-scheduler.patch"
+        "0013-m4-cpufreq-latency.patch"
+        "0014-brcmfmac-awake-on-adapter.patch"
         "tachi_clut224.ppm"
         "tachi.config")
 sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
@@ -98,6 +100,8 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             'e7e3d182a34b8a74ceeb6139d67bf5c5b696c5f6c618517b0741ee5c3bf9afb7'
             '0dc8f50bd87d2f58640253c7c8ba5ef45f3f5bcd021cb81aef8dfeda42e440ec'
             '7e0ca5a33300d3422eee355758c1a82ea86797cdb80e27e85844b6e924bca676'
+            '79f8a080a43cf00590c1853c7e6d9e8f1ba0572b89ce84a9bd142d1fc6bf55e4'
+            'ce997313b8a837321392a4ec0c6a82482d40e82bbe68f117eba40d8ce805e02a'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
             'c3aeb691cc3fe5934cb419538c01220da8083f0762f9235d8a91311bf4c115e4')
 

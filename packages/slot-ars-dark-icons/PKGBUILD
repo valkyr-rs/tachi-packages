@@ -5,7 +5,7 @@
 # downloads, so Tachi keeps a copy here, taken as released on 18 Dec 2026.
 pkgname=slot-ars-dark-icons
 pkgver=20261218
-pkgrel=8
+pkgrel=9
 pkgdesc='Slot-Ars-Dark-Icons, an icon set for dark desktops, by L4ki'
 arch=('any')
 license=('GPL-3.0-only')
@@ -14,10 +14,18 @@ url='https://store.kde.org/p/2377209'
 # gtk-update-icon-cache brings the pacman hook that builds the icon look-up
 # file (icon-theme.cache) on install, so apps find icons fast.
 depends=('breeze-icons' 'gtk-update-icon-cache' 'tachi-branding')
-makedepends=('util-linux')
-source=('Slot-Ars-Dark-Icons.tar.zst' 'LICENSE')
+# slot-clean needs libxml2; it runs only while building, so what ships is
+# still nothing but icons.
+makedepends=('util-linux' 'libxml2')
+source=('Slot-Ars-Dark-Icons.tar.zst' 'LICENSE' 'slot-clean.c')
 sha256sums=('c2500184b69fa3e425a16568d8734fb194f9c6a87b510c45f1ff7b70d212d89a'
-            'fb981668c18a279e285fc4d83fba1e836cc84dd4daa73c9697d3cfd2d8aca6e0')
+            'fb981668c18a279e285fc4d83fba1e836cc84dd4daa73c9697d3cfd2d8aca6e0'
+            'acab49ef82b8750688f62ed38cd3dd85d2a14755579d6acb82f0e0dd8085be34')
+
+build() {
+  cc $CFLAGS $CPPFLAGS -Wall -Wextra -Werror $(xml2-config --cflags) $LDFLAGS \
+    -o slot-clean slot-clean.c $(xml2-config --libs)
+}
 
 package() {
   install -d "$pkgdir/usr/share/icons"
@@ -32,18 +40,32 @@ package() {
   rm -f "$apps/chat 1.svg" "$apps/org,gnome.Games.svg"
   ln -sf app.drey.Toggle.svg "$apps/preferences-system.svg"
   ln -sf app.drey.Toggle.svg "$apps/systemsettings.svg"
+  # Two links end in .xpm but lead to an .svg. Give them that ending: KDE is
+  # told below that the pack has no .xpm.
+  local n
+  for n in WolfMP WolfSP; do
+    mv "$apps/$n.xpm" "$apps/$n.svg"
+  done
   # Bazaar (Tachi's app store) has no icon in the pack: use its App Store one.
   ln -sf Appstore.svg "$apps/io.github.kolunmi.Bazaar.svg"
   # The dock's trash asks for the outline (-symbolic) icons when it sits in a
   # panel; show the pack's glass bin there instead, empty and full.
   local t="$pkgdir/usr/share/icons/Slot-Ars-Dark-Icons"
+  # KDE looks for .png, .svgz, .svg and .xpm in turn, and the icon look-up
+  # file can't answer for .svgz, so each icon cost a disk check per folder.
+  # The pack has .svg, plus .png for Tachi's logo.
+  sed -i '/^FollowsColorScheme=true$/a KDE-Extensions=.svg,.png' "$t/index.theme"
+  grep -qx 'KDE-Extensions=.svg,.png' "$t/index.theme"
+  if find "$t" -name '*.svgz' -o -name '*.xpm' | grep .; then
+    echo "KDE would not see the icons above: see KDE-Extensions" >&2
+    return 1
+  fi
   # The dock's trash asks for user-trash and user-trash-full; places/16 is
   # found first and holds an older bin, so point it at glass bin 1 too.
   ln -sf ../scalable/user-trash.svg "$t/places/16/user-trash.svg"
   ln -sf ../scalable/user-trash-full.svg "$t/places/16/user-trash-full.svg"
   ln -sf ../scalable/user-trash.svg "$t/places/symbolic/user-trash-symbolic.svg"
   ln -sf ../../places/scalable/user-trash-full.svg "$t/status/symbolic/user-trash-full-symbolic.svg"
-  local n
   for n in 16 22 24; do
     ln -sf ../../places/scalable/user-trash-full.svg "$t/panel/$n/user-trash-full-symbolic.svg"
   done
@@ -62,6 +84,9 @@ package() {
     find "$t" \( -name "$n.svg" -o -name "$n.svgz" -o -name "$n.png" \) -delete
     ln -s "$logo" "$t/places/scalable/$n.png"
   done
+  # Take out what no icon shows: every app reads it all again otherwise.
+  # Before the next step, so that equal icons are still equal there.
+  ./slot-clean "$t"
   # Keep every theme name and symbolic link. Identical regular files
   # can share storage within this package, even across icon sizes.
   hardlink --method memcmp --ignore-time --respect-xattrs --reflink=never "$t"

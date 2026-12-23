@@ -1,9 +1,12 @@
 # Aurora's 6.8.4.aurora1-6 with Tachi's allocator limit (0004-bound-allocator-
 # arenas.patch) and HDR colour profiles that keep dark shades (0009, for Control
-# Centre's display calibration), applied last. Built against libdisplay-info 0.4; the
-# dependency names that release (each 0.x has its own soname, and Arch's package
-# doesn't declare it), so pacman refuses a mismatched library instead of leaving
-# a desktop that can't start.
+# Centre's display calibration). Then two of KDE's own fixes from its 6.8 branch
+# (eb4bc6e4, 72528efd: KWin reading parts of a window it has just removed); drop
+# them with 6.8.5. Last, 0010: with variable refresh always on, only a full-screen
+# window holds back the pointer and the rest of the desktop. Built against
+# libdisplay-info 0.4; the dependency names that release (each 0.x has its own
+# soname, and Arch's package doesn't declare it), so pacman refuses a mismatched
+# library instead of leaving a desktop that can't start.
 # Maintainer: Felix Yan <felixonmars@archlinux.org>
 # Maintainer: Antonio Rojas <arojas@archlinux.org>
 # Contributor: Andrea Scarpino <andrea@archlinux.org>
@@ -13,7 +16,7 @@ _pkgname=kwin
 _tag=6.8.4
 pkgver=6.8.4.aurora1
 _dirver=$(echo $_tag | cut -d. -f1-3)
-pkgrel=6.2
+pkgrel=6.3
 pkgdesc='An easy to use, but flexible, Wayland compositor, with an ambient white point'
 arch=(aarch64)
 url='https://kde.org/plasma-desktop/'
@@ -116,6 +119,9 @@ source=(
   0008-drm-bound-presentation-repair.patch
   0004-bound-allocator-arenas.patch
   0009-tachi-hdr-profile.patch
+  eb4bc6e440dc6cf13af1b52ba9e3cbc3fcb60650.patch
+  72528efddeabe02056388ab3e50f56acca90cea1.patch
+  0010-tachi-vrr-hold-only-fullscreen.patch
 )
 sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
             '82e522e47e8eb316a6a4c75c602c32226687678d21267889bf6066900022c8f2'
@@ -128,7 +134,10 @@ sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
             '4e6bd45a87b1e155d9be5ff414269140cc3f59a14caadd907e0cc2ba7eefb7c7'
             '3662d3a8d4bf2191e7071c81d5c94fb9567dbda8e2f6fef40f123e78e0589d0f'
             '8fba524eb64d9698b0eaf63c7a9caae95b4d216b1ad9179484827313ae5ca7b2'
-            '2a00fe4e116c7d352a4bf19f47dbdd1ddce9126c9063fc794da821a5dfd72855')
+            '2a00fe4e116c7d352a4bf19f47dbdd1ddce9126c9063fc794da821a5dfd72855'
+            '629cb89ce3ad1f8325bf5b8fd8571ad7a9a18b543bbd3d2337018284f453e250'
+            '9faa12ae908cff536c989a1febc1c74ab00a9513d4a6afd8a35aefecbce38d82'
+            'aa05d57312108bbceb0270bb80e68a14a93804618d9f512b70dcbc84e1f3f555')
 prepare() {
   cd $_pkgname-$_tag
   patch -Np1 -i ../610e4f3b0fa4c97838f28c981321e8ec2068aef2.patch
@@ -142,9 +151,18 @@ prepare() {
   patch -Np1 -F0 -i ../0008-drm-bound-presentation-repair.patch
   patch -Np1 -i ../0004-bound-allocator-arenas.patch
   patch -Np1 -F0 -i ../0009-tachi-hdr-profile.patch
+  patch -Np1 -F0 -i ../eb4bc6e440dc6cf13af1b52ba9e3cbc3fcb60650.patch
+  patch -Np1 -F0 -i ../72528efddeabe02056388ab3e50f56acca90cea1.patch
+  patch -Np1 -F0 -i ../0010-tachi-vrr-hold-only-fullscreen.patch
 }
 
 build() {
+  # Built for Apple's M-series chips (Tachi runs on M1 and later) instead of
+  # a generic ARM chip.
+  local f
+  for f in CFLAGS CXXFLAGS; do
+    export "$f=$(sed -E 's/-m(arch|tune|cpu)=[^ ]*//g' <<< "${!f}") -mcpu=apple-m1"
+  done
   cmake -B build  -S $_pkgname-$_tag \
     -DKDE_INSTALL_LIBEXECDIR=lib \
     -DBUILD_TESTING=OFF

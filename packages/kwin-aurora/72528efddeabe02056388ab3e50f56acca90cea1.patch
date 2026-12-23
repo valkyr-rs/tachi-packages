@@ -1,0 +1,42 @@
+From 72528efddeabe02056388ab3e50f56acca90cea1 Mon Sep 17 00:00:00 2001
+From: Xaver Hugl <xaver.hugl@kde.org>
+Date: Tue, 15 Dec 2026 16:58:42 +0100
+Subject: [PATCH] scene/surfaceitem_wayland: prevent accessing a deleted
+ SurfaceItem
+
+clearFifoBarrier can unmap the surface, which can in turn delete the item
+(tree), so it has to be called last in the method.
+This isn't a very good solution, but I can't think of anything nicer atm.
+
+BUG: 529643
+
+
+(cherry picked from commit 919fb8d8bbede0c4c9285df6ff33654b50363218)
+
+Co-authored-by: Xaver Hugl <xaver.hugl@kde.org>
+---
+ src/scene/surfaceitem_wayland.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/scene/surfaceitem_wayland.cpp b/src/scene/surfaceitem_wayland.cpp
+index 798c5c406bd..573b59964e2 100644
+--- a/src/scene/surfaceitem_wayland.cpp
++++ b/src/scene/surfaceitem_wayland.cpp
+@@ -299,11 +299,12 @@ void SurfaceItemWayland::handleFramePainted(SceneView *view, LogicalOutput *outp
+             frame->addFeedback(std::move(feedback), view && view->presentationIsZeroCopy(this) ? PresentationFeedbackFlag::ZeroCopy : PresentationFeedbackFlags{});
+         }
+     }
+-    // TODO only call this once per refresh cycle
+-    m_surface->clearFifoBarrier(output ? std::optional(std::chrono::nanoseconds(1'000'000'000'000) / output->refreshRate()) : std::nullopt);
+     if (const auto timing = m_surface->requestedTimingOfNextCommit()) {
+         scheduleFrame(timing);
+     }
++    // TODO only call this once per refresh cycle
++    // NOTE that clearFifoBarrier can delete this item, and must be called last!
++    m_surface->clearFifoBarrier(output ? std::optional(std::chrono::nanoseconds(1'000'000'000'000) / output->refreshRate()) : std::nullopt);
+ }
+ 
+ #if KWIN_BUILD_X11
+-- 
+GitLab
+

@@ -4,7 +4,7 @@
 # while an app has focus).
 pkgname=tachi-kwin-blur
 pkgver=1
-pkgrel=16
+pkgrel=17
 pkgdesc="Tachi's window effects: see-through blur, rounded corners, wallpaper focus blur"
 arch=('aarch64')
 license=('GPL-2.0-or-later')

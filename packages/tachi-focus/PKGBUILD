@@ -4,7 +4,7 @@
 # frozen. A KWin effect says which app is where; tachi-focusd (C) sets it.
 pkgname=tachi-focus
 pkgver=1
-pkgrel=7
+pkgrel=8
 pkgdesc='App priorities that follow your windows: the app in front gets the fast cores'
 arch=('aarch64')
 license=('MIT' 'GPL-2.0-or-later')

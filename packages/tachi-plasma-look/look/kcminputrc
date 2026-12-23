@@ -3,3 +3,8 @@
 # be changed in System Settings > Touchpad.
 [Libinput][Defaults][Touchpad]
 NaturalScroll=true
+
+# Held keys repeat sooner and faster (KDE's own: 600 ms, 25 a second).
+[Keyboard]
+RepeatDelay=300
+RepeatRate=40

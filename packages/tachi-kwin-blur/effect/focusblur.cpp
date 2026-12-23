@@ -169,6 +169,14 @@ void TachiFocusBlurEffect::track(EffectWindow *w)
 
 void TachiFocusBlurEffect::updateTarget()
 {
+    // The launcher and tray pop-ups open over what is there; they are not a
+    // return to the desktop. Leave the wallpaper as it is until they close,
+    // instead of redrawing it (and the blur behind Dolphin and Settings)
+    // through two fades.
+    const EffectWindow *active = effects->activeWindow();
+    if (active && active->isAppletPopup()) {
+        return;
+    }
     const double target = wantsWallpaperBlur() ? 1.0 : 0.0;
     if (target != m_target) {
         m_target = target;
