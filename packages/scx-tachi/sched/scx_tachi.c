@@ -518,6 +518,9 @@ static void apply_ranking(struct scx_tachi *skel, const struct ranking *rk)
 		if (!T.online[cpu])
 			continue;
 		skel->bss->place_tier[cpu] = rk->tier[cpu];
+		/* The fastest rank last when saving power, see rank(). */
+		if (rk->source && rk->tier[cpu] == (opt.powersave ? rk->nr - 1 : 0))
+			skel->bss->fast_count++;
 		llc = (u32)T.llcs.of_cpu[cpu];
 		if (rk->tier[cpu] < skel->bss->llc_place_tier[llc])
 			skel->bss->llc_place_tier[llc] = rk->tier[cpu];
@@ -701,9 +704,6 @@ static struct scx_tachi *open_and_load(bool observers)
 		if (!observers)
 			bpf_program__set_autoload(optional[i], false);
 	}
-	for (u32 cpu = 0; cpu < T.nr_cpu_ids; cpu++)
-		if (T.online[cpu] && capacity_of(cpu) >= 973)
-			skel->rodata->fast_count++;
 	if (!observers)
 		bpf_program__set_autoload(skel->progs.tachi_flip, false);
 	/* Keys are dense domain indices, independent of sparse CPU IDs. */

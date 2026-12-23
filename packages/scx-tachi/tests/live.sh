@@ -1,7 +1,7 @@
 #!/bin/bash
 # What the scheduler does on a running system, for the faults no look at the
 # built code shows. By hand, as root, on a test machine with nothing else to
-# do and no other sched_ext scheduler loaded; about 25 s:
+# do and no other sched_ext scheduler loaded; about 30 s:
 #   tests/live.sh build/scx_tachi
 # A virtual machine has no slow cores: the last third of its CPUs passes for a
 # cluster of them, in a made-up sysfs.
@@ -57,6 +57,15 @@ echo +cpu > /sys/fs/cgroup/audit.slice/cgroup.subtree_control; echo +cpu > /sys/
 echo 200 > "$front/cpu.weight"
 start --sysfs "$t/sys" --stats 1
 ok "the app in front leaves the slow cores though its threads take turns, %" "$(bash -c "echo \$\$ > $front/cgroup.procs; exec '$t/live' turns 2 $slow")" -gt 80
+stop
+
+start --stats 1
+for try in 1 2 3; do
+  "$t/live" share "$n" 4 > /dev/null & # other work, on every CPU
+  late=$(bash -c "echo \$\$ > $front/cgroup.procs; exec '$t/live' beside 3"); wait $!
+  [ "${late:-999}" -lt 12 ] && break
+done
+ok "the app in front keeps clear of a core that real-time work holds, waits over 1 ms of 1000" "$late" -lt 12
 stop
 
 start --stats 1 --game-file "$t/game"

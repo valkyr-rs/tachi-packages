@@ -4,7 +4,7 @@ Tachi remains an opt-in scheduler in Control Centre. The default LAVD configurat
 
 ## Placement
 
-- Window visibility takes priority over game hints. A hidden window loses its boost. During games or on battery it stays off the fastest tier when affinity allows.
+- Window visibility takes priority over game hints. A hidden window loses its boost. During games or on battery it stays off the fastest tier when affinity allows. One already queued on a fast core when that begins has one turn there, then waits in a slower core's queue like other work.
 - The profile service publishes Steam reaper and Wine server PIDs. Tachi follows up to 12 ancestors and also considers the foreground window. Wine clients need not be children of wineserver. The thread names of DXVK and VKD3D-Proton come from the builds in Aurora Proton. Names, executable identity, recent CPU bursts and wakeups are hints. They cannot reliably identify every engine thread.
 - A helper can inherit up to 4 ms from an urgent waker. An inherited boost cannot extend beyond its source. The half-window renewal remains in place. Shader workers get a narrower 0.5 ms window. Under pressure a sustained helper can receive 2 ms. Recognised FEX processes keep the longer helper window except for background roles.
 - After a local search fails, a critical task or the app in front can consider up to 16 CPUs in other clusters. The migration cooldown varies from roughly 0.4 to 3 ms. The scheduler considers remaining execution time and queue depth. A short reservation reduces duplicate attempts on one CPU. Allowed CPU masks, migration restrictions, eligibility and virtual deadlines still apply.
@@ -18,7 +18,7 @@ Tachi remains an opt-in scheduler in Control Centre. The default LAVD configurat
 - A task that sleeps right after it wakes another, four times in a row, leaves its core to the next one it wakes (`left_to()`): programs that send each other messages, or threads that hand work on. That takes less than waking an idle core or interrupting one, and leaves both alone. A run under 0.25 ms follows into another cluster of the same speed: what it is handed is in that cluster's cache. If the task goes on running after all, the tick makes it give way.
 - Tasks that wake at the same moment each claim the core they are to take, so that two do not choose the same one. The app in front, the screen, sound and a game do not wait for the time other work is left alone for after it starts, nor behind what was queued there for long.
 - A game or app that draws at a steady rate and sleeps for 3 ms or more of each frame has time to spare. For the first 2 ms of such a frame its helpers use idle cores and wait for others instead of interrupting (`on_time()`), and the work behind the game gets on. Later in the frame, or in one without that sleep, they interrupt as before. The threads that draw, play sound or read input always do.
-- When a real-time task (sound, for example) takes a core, the task it interrupts moves to an idle core. With none idle it goes on where it was, first in line.
+- When a real-time task (sound, for example) takes a core, the task it interrupts moves to an idle core. With none idle it goes on where it was, first in line. A waking task does not choose a core that real-time work holds, as nothing can interrupt that.
 - Default slices range from 0.5 to 4 ms. The ordinary slice is 1.6 ms. Explicit slice, granularity and borrowing options fix their respective settings. The existing `--no-focus` comparison mode disables Tachi policy.
 
 ## Learning and parallel work

@@ -350,6 +350,61 @@ static int steady(int cpus, int seconds)
 	return 0;
 }
 
+static void *realtime(void *arg)
+{
+	struct sched_param rt = { .sched_priority = 50 };
+
+	place(1);
+	if (sched_setscheduler(0, SCHED_FIFO, &rt)) {
+		perror("sched_setscheduler");
+		exit(1);
+	}
+	while (!stop) {
+		spin(3 * MS);
+		usleep(2000);
+	}
+	return arg;
+}
+
+static long long first_wake;
+static int wakes_late;
+
+static void *waking(void *arg)
+{
+	int late = 0;
+
+	for (int i = 0; i < (long)arg; i++) {
+		wait_until(first_wake + i * 3 * MS);
+		late += now() - first_wake - i * 3 * MS > MS;
+		spin(MS / 5);
+	}
+	__sync_fetch_and_add(&wakes_late, late);
+	return NULL;
+}
+
+/* With other work on every CPU, and real-time work on one of them for more than
+ * half of the time, four threads that wake together have the rest to take, but
+ * for the one that a thread of their own program has, which never sleeps: how many wakeups of 1000 waited for longer than 1 ms. */
+static int beside(int seconds)
+{
+	long wakes = seconds * 1000 / 3;
+	static long long work;
+	pthread_t thread, four[4];
+
+	if (pthread_create(&thread, NULL, realtime, NULL) ||
+	    pthread_create(&thread, NULL, worker, &work))
+		return 1;
+	first_wake = now() + 300 * MS;
+	for (int i = 0; i < 4; i++)
+		if (pthread_create(&four[i], NULL, waking, (void *)wakes))
+			return 1;
+	for (int i = 0; i < 4; i++)
+		pthread_join(four[i], NULL);
+	stop = 1;
+	printf("%ld\n", wakes_late * 1000 / (wakes * 4));
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	int a = argc > 2 ? atoi(argv[2]) : 0, b = argc > 3 ? atoi(argv[3]) : 0;
@@ -370,6 +425,8 @@ int main(int argc, char **argv)
 		return alone(a, b);
 	if (!strcmp(argv[1], "pauses"))
 		return pauses(a, b);
+	if (!strcmp(argv[1], "beside"))
+		return beside(a);
 	if (!strcmp(argv[1], "steady"))
 		return steady(a, b);
 	return 2;

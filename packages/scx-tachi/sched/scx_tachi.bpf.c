@@ -205,6 +205,8 @@ const volatile u32 cpu_queued_bit[MAX_CPUS];
 u32 place_tier[MAX_CPUS];
 u32 llc_place_tier[MAX_CPUS];
 u32 nr_place_tiers;
+/* How many CPUs fastest_core() is true for. */
+u32 fast_count;
 bool cpus_ranked;
 
 /* The most packing tiers the ranked pick tells apart. */
@@ -273,9 +275,16 @@ struct cpu_ctx {
 	 */
 	u32 perf_at;
 	u32 used_at;
-	u16 used;
-	u16 perf;
+	union {
+		struct {
+			u16 used;
+			u16 perf;
+		};
+		u32 used_perf; /* both at once, for speed_rest() */
+	};
 	bool resting;
+	/* A real-time task took the CPU from what ran here: nothing can interrupt it. */
+	bool held;
 	/* The slow CPU that left a task in this queue, plus 1, see better_left(). */
 	u16 left_by;
 } __attribute__((aligned(CACHE_LINE)));
@@ -425,7 +434,6 @@ struct {
 } __attribute__((aligned(CACHE_LINE))) game_line;
 #define active_parallel (game_line.parallel)
 #define backlog_until (game_line.backlog_until)
-const volatile u32 fast_count;
 u32 energy_cost[MAX_CPUS]; /* relative cost per work unit at the sampled OPP */
 u32 work_rate[MAX_CPUS];
 
@@ -808,18 +816,30 @@ static int speed_rest(void *map, int *key, struct bpf_timer *timer)
 	WRITE_ONCE(speed_timer_set, 0);
 	bpf_for(cpu, 0, nr_cpus) {
 		cpu_ctx_t *c = cpu_ctx(cpu);
+		u32 old, asked;
 
-		if (!c || !cpu_capacity[idx(cpu)] || !READ_ONCE(c->resting) || !READ_ONCE(c->perf))
+		if (!c || !cpu_capacity[idx(cpu)] || !READ_ONCE(c->resting))
+			continue;
+		old = READ_ONCE(c->used_perf);
+		asked = old & ~0xffffU; /* the speed, in the upper half */
+		if (!asked)
 			continue;
 		if ((s32)(stamp - READ_ONCE(c->perf_at)) <= (s32)hold) {
 			again = true;
 			continue;
 		}
-		WRITE_ONCE(c->perf, 0);
+		/* It started to work in between: what it asked for stands, and so
+		 * does what it did not ask for again as it had it already. */
+		if (__sync_val_compare_and_swap(&c->used_perf, old, old & 0xffff) != old)
+			continue;
 		speed_send(cpu, 0);
-		/* It started to work in between: what it asked for stands. */
-		if (!READ_ONCE(c->resting))
+		if (!READ_ONCE(c->resting)) {
+			old = READ_ONCE(c->used_perf);
+			if (!(old >> 16))
+				__sync_val_compare_and_swap(&c->used_perf, old, old | asked);
 			speed_send(cpu, READ_ONCE(c->perf));
+			again = true; /* it may rest again by now */
+		}
 	}
 	if (again)
 		speed_timer_start();
@@ -2316,16 +2336,12 @@ static __noinline bool dispatch_popped(task_ctx_t *tctx, s32 dst)
 	if (!(p->scx.flags & SCX_TASK_QUEUED) ||
 	    READ_ONCE(tctx->state) != TASK_DISPATCHING)
 		goto release;
-	/* The power profile may have changed since the task was queued. */
-	if (!no_focus && tctx->focus == FOCUS_HIDDEN && fastest_core(dst)) {
-		s32 to = hidden_home(p, hidden_scope(p, tctx), dst);
-
-		if (to != dst) {
-			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | to, tctx->slice, tctx->enq_flags);
-			scx_bpf_kick_cpu(to, SCX_KICK_IDLE);
-			goto release;
-		}
-	}
+	/*
+	 * A hidden app's task may be here on a fast core still: a game started or
+	 * the charger was unplugged after it was queued. It has its turn, one
+	 * slice, and goes to a slower core's queue then, see keep_running(). Sent
+	 * there from here it would pass everything that waits in that queue.
+	 */
 	if (!allowed(p, dst) ||
 	    (is_migration_disabled(p) && scx_bpf_task_cpu(p) != dst)) {
 		s32 home = queue_home(p, scx_bpf_task_cpu(p));
@@ -2817,14 +2833,15 @@ static u64 borrow(const struct task_struct *p, u64 clock, u64 vtime,
  * Would a task asking for @request take @cpu from what runs there: does that
  * task ask for more, is it past the time it is left alone for, and may @p
  * run there? With @first the time does not count for work that matters less,
- * see goes_first(): what waits for it there waits for a whole slice.
+ * see goes_first(): what waits for it there waits for a whole slice. Not
+ * where a real-time task runs: what is noted there is about the task before.
  */
 static bool wins(const struct task_struct *p, s32 cpu, u64 request, u64 now,
 		 bool restricted, bool first)
 {
 	cpu_ctx_t *there = cpu_ctx(cpu);
 
-	return there && there->running_request > request &&
+	return there && !READ_ONCE(there->held) && there->running_request > request &&
 	       (no_focus || (!there->protected_run && !time_before(now, there->reserved_until) &&
 		(!time_before(now, there->finish_at) || there->finish_at - now > 80000))) &&
 	       ((first && !READ_ONCE(there->first)) ||
@@ -3453,13 +3470,11 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	 * keeps its queue home: on a queue, the first CPU to run out of work would
 	 * take it, and a task alone on its CPU would move at every slice. The
 	 * CPU has made its pick by now and may be going idle, so it is told
-	 * to look again.
+	 * to look again. One that has to go to another CPU waits its turn in the
+	 * queue there, as below.
 	 */
-	if ((enq_flags & SCX_ENQ_LAST) && !rotating) {
-		if (cpu == scx_bpf_task_cpu(p))
-			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, slice, enq_flags | returns(p));
-		else
-			scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL_ON | cpu, slice, enq_flags);
+	if ((enq_flags & SCX_ENQ_LAST) && !rotating && cpu == scx_bpf_task_cpu(p)) {
+		scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, slice, enq_flags | returns(p));
 		scx_bpf_kick_cpu(cpu, SCX_KICK_IDLE);
 		return;
 	}
@@ -3505,15 +3520,25 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 		 * Nothing idle: it may take another CPU, as from
 		 * ops.select_cpu(), unless its own is about to go idle. The
 		 * kernel queues a wakeup in the LLC only to a CPU left with
-		 * nothing to run, which the idle search cannot see yet.
+		 * nothing to run, which the idle search cannot see yet, or to
+		 * one that a real-time task has.
 		 */
-		if (!scope && wakeup && (READ_ONCE(here->busy) || scx_edq_nr_queued(&here->edq))) {
+		if (!scope && wakeup && (READ_ONCE(here->busy) || READ_ONCE(here->held) ||
+					 scx_edq_nr_queued(&here->edq))) {
 			cpu = preempt_target(p, cpu);
 			here = cpu_ctx(cpu);
 			if (!here) {
 				scx_bpf_dsq_insert(p, SCX_DSQ_GLOBAL, slice_ns, enq_flags);
 				return;
 			}
+		} else if (tctx->takes) {
+			/* It stays, and others may take the CPU it had claimed. */
+			cpu_ctx_t *claimed = cpu_ctx(tctx->takes - 1);
+
+			tctx->takes = 0;
+			if (claimed)
+				__sync_val_compare_and_swap(&claimed->reserved_until,
+							    now + RESERVE_NS, 0);
 		}
 	}
 
@@ -3631,7 +3656,8 @@ void BPF_STRUCT_OPS(bpfland_enqueue, struct task_struct *p, u64 enq_flags)
 	 * row, and the one waking waits for that long at most. Not so the
 	 * app in front or a game before other work.
 	 */
-	if (!no_preempt && wakeup && request < here->running_request &&
+	if (!no_preempt && wakeup && !READ_ONCE(here->held) &&
+	    request < here->running_request &&
 	    (no_eligibility || !time_before(clock, vtime)) &&
 	    time_before(deadline, here->running_deadline) &&
 	    (over || !time_before(now, here->preempt_after))) {
@@ -3673,6 +3699,10 @@ void BPF_STRUCT_OPS(bpfland_dispatch, s32 cpu, struct task_struct *prev)
 {
 	cpu_ctx_t *here = cpu_ctx(cpu);
 	bool handover = false;
+
+	/* The real-time task that had the CPU is done. */
+	if (here && here->held)
+		here->held = false;
 
 	/*
 	 * A task is queued here to swap places with the one whose slice has
@@ -3937,6 +3967,10 @@ void BPF_STRUCT_OPS(bpfland_running, struct task_struct *p)
 		if (!no_focus)
 			here->cap = work_scale(cpu);
 		here->busy = true;
+		here->held = false;
+		/* What a slow core left here has its turn: no need to look again. */
+		if (READ_ONCE(here->left_by) && !scx_edq_nr_queued(&here->edq))
+			WRITE_ONCE(here->left_by, 0);
 		request = effective_request(tctx, now);
 		here->preempt_after = now + granularity(tctx, now);
 		here->protected_run = critical(tctx) || tctx->frame;
@@ -3969,6 +4003,8 @@ void BPF_STRUCT_OPS(bpfland_stopping, struct task_struct *p, bool runnable)
 	home = charge(p, tctx, scx_bpf_now());
 	if (home) {
 		home->busy = false;
+		/* Stopped with some of its slice left: only a real-time task does that. */
+		home->held = runnable && p->scx.slice;
 		if (home->parallel) {
 			home->parallel = false;
 			__sync_fetch_and_sub(&active_parallel, 1);
@@ -4160,6 +4196,8 @@ void BPF_STRUCT_OPS(bpfland_enable, struct task_struct *p)
 	 */
 	tctx->burst_avg = slice_ns;
 	tctx->vlag = 0;
+	/* It may have been woken long ago and run as a real-time task since. */
+	tctx->wake_us = 0;
 	tctx->home = cpu;
 	here = cpu_ctx(cpu);
 	if (here)
