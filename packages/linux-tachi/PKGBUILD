@@ -9,7 +9,7 @@
 
 _auroraver=7.4.0
 _aurorarel=2
-pkgrel=1.2
+pkgrel=1.3
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
@@ -101,7 +101,7 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             '539cecaad9a97c889b63849e4157511ba486e080dad67f520a117fc22c9ac8db'
             'e73fb6b898b6110d087fedf46808f73e1e29f0aa25b86954a47a59b35231ab2f'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
-            'abbc1b1ee0c909bbe0bd01b811776430c11e0feba786fcf2806ff2fa93d569d9')
+            'c3aeb691cc3fe5934cb419538c01220da8083f0762f9235d8a91311bf4c115e4')
 
 
 # Kbuild takes ARCH literally and knows arm64, not aarch64.
