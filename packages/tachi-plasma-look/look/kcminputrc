@@ -1,8 +1,13 @@
 # Trackpads scroll the way macOS does: the page follows your fingers
 # ("natural scrolling"). A default for every trackpad; each one can still
 # be changed in System Settings > Touchpad.
+#
+# Taps count at once. With tap-then-slide dragging on, every tap is held back
+# about 0.18 s to see whether a slide follows, so it is off: press the pad
+# and slide to drag. System Settings > Touchpad can switch it back on.
 [Libinput][Defaults][Touchpad]
 NaturalScroll=true
+TapAndDrag=false
 
 # Held keys repeat sooner and faster (KDE's own: 600 ms, 25 a second).
 [Keyboard]

@@ -3,7 +3,7 @@
 # window frames with title bars that match the windows.
 pkgname=tachi-plasma-look
 pkgver=1
-pkgrel=17
+pkgrel=18
 pkgdesc="Tachi's Plasma look-and-feel, colours and bar layout"
 arch=('any')
 license=('GPL-2.0-or-later')
@@ -21,8 +21,6 @@ check() {
 }
 
 package() {
-  # Limit this policy to Plasma. Other Qt applications keep their defaults.
-  install -Dm644 "$startdir/look/preload.conf" "$pkgdir/usr/lib/systemd/user/plasma-plasmashell.service.d/60-tachi-preload.conf"
   local dir="$pkgdir/usr/share/plasma/look-and-feel/org.tachi.desktop"
   install -Dm644 "$startdir/look/metadata.json" "$dir/metadata.json"
   install -Dm644 "$startdir/look/contents/defaults" "$dir/contents/defaults"
@@ -101,7 +99,8 @@ package() {
   } > "$pkgdir/etc/xdg/kdeglobals"
   install -Dm644 "$startdir/look/breezerc" "$pkgdir/etc/xdg/breezerc"
   install -Dm644 "$startdir/look/kwinrc" "$pkgdir/etc/xdg/kwinrc"
-  # Trackpads scroll like macOS (natural scrolling); held keys repeat sooner.
+  # Trackpads scroll like macOS (natural scrolling) and taps count at once;
+  # held keys repeat sooner.
   install -Dm644 "$startdir/look/kcminputrc" "$pkgdir/etc/xdg/kcminputrc"
   install -Dm644 "$startdir/look/klaunchrc" "$pkgdir/etc/xdg/klaunchrc"
   install -Dm644 "$startdir/look/kwinrulesrc" "$pkgdir/etc/xdg/kwinrulesrc"
