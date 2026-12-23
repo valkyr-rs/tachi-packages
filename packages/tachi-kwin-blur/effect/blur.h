@@ -48,10 +48,13 @@ public:
     int requestedEffectChainPosition() const override;
 
 private:
-    // The copy of what is behind one window, kept until that changes.
+    // The copy of what is behind one window, kept until that changes: as
+    // taken, and softened. The window is drawn over the soft one.
     struct Copy {
-        std::unique_ptr<GLTexture> texture;
-        std::unique_ptr<GLFramebuffer> framebuffer;
+        std::unique_ptr<GLTexture> taken;
+        std::unique_ptr<GLTexture> soft;
+        std::unique_ptr<GLFramebuffer> takenBuffer;
+        std::unique_ptr<GLFramebuffer> softBuffer;
         QRect sample; // screen area it was taken from
         double scale = 0.0;
         bool stale = true;
@@ -66,11 +69,13 @@ private:
     void allChanged();
     bool mustRetake(EffectWindow *w) const;
     QRectF blurArea(EffectWindow *w) const;
+    bool retake(Copy &copy, const RenderTarget &renderTarget, const RenderViewport &viewport, const QRect &sample, const QSize &size);
 
     QSet<EffectWindow *> m_windows;
     QHash<EffectWindow *, qsizetype> m_stackPositions;
     QStringList m_apps; // matched against the window's app id
     std::unique_ptr<GLShader> m_shader;
+    std::unique_ptr<GLShader> m_passShader;
     QHash<EffectWindow *, std::shared_ptr<Copy>> m_copies;
     std::vector<GLVertex2D> m_vertices;
     // Tells KWin which windows this effect draws behind, so it keeps what is

@@ -1,14 +1,14 @@
 /*
     Tachi Blur: a soft blur behind chosen see-through app windows.
 
-    What is behind the window is copied at a quarter of its size, then
-    read back with a soft 5x5 spread, so the blur is wide but cheap. The
+    What is behind the window is copied at a quarter of its size and
+    softened there with a 5x5 spread, so the blur is wide but cheap. The
     window itself is then drawn on top as usual.
 
-    The copy is kept and reused while nothing behind the window changes, so
-    typing or scrolling in the window costs no new copy. When something
-    behind it does change, the whole window is redrawn once and a fresh copy
-    is taken.
+    The softened copy is kept and reused while nothing behind the window
+    changes, so typing or scrolling in the window costs one read a pixel.
+    When something behind it does change, the whole window is redrawn once
+    and a fresh copy is taken.
 
     SPDX-FileCopyrightText: 2026 The Tachi project
     SPDX-License-Identifier: GPL-2.0-or-later
@@ -43,6 +43,42 @@ namespace KWin
 // How much smaller the copy of what is behind is than the screen.
 static constexpr int s_shrink = 4;
 
+// Softening the copy, once each time it is taken.
+static const char s_passVertex[] = R"(
+uniform mat4 modelViewProjectionMatrix;
+in vec4 position;
+in vec4 texcoord;
+out vec2 uv;
+void main()
+{
+    uv = texcoord.xy;
+    gl_Position = modelViewProjectionMatrix * position;
+}
+)";
+
+static const char s_passFragment[] = R"(
+uniform sampler2D sampler;
+uniform vec2 texel;
+in vec2 uv;
+out vec4 fragColor;
+
+void main()
+{
+    // The 5x5 1-4-6-4-1 spread in 3x3 reads: linear filtering merges each
+    // pair of neighbouring taps (1+4 at 1.2 texels out, weight 5).
+    float o[3] = float[3](-1.2, 0.0, 1.2);
+    float w[3] = float[3](5.0, 6.0, 5.0);
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < 3; ++y) {
+        for (int x = 0; x < 3; ++x) {
+            sum += texture(sampler, uv + vec2(o[x], o[y]) * texel).rgb * (w[x] * w[y]);
+        }
+    }
+    fragColor = vec4(sum / 256.0, 1.0);
+}
+)";
+
+// Laying the softened copy under the window.
 static const char s_vertex[] = R"(
 uniform mat4 modelViewProjectionMatrix;
 uniform mat4 localToUv;
@@ -60,7 +96,6 @@ void main()
 
 static const char s_fragment[] = R"(
 uniform sampler2D sampler;
-uniform vec2 texel;
 uniform vec2 halfSize;
 uniform float radius;
 uniform float opacity;
@@ -82,17 +117,7 @@ void main()
         return;
     }
 
-    // The 5x5 1-4-6-4-1 spread in 3x3 reads: linear filtering merges each
-    // pair of neighbouring taps (1+4 at 1.2 texels out, weight 5).
-    float o[3] = float[3](-1.2, 0.0, 1.2);
-    float w[3] = float[3](5.0, 6.0, 5.0);
-    vec3 sum = vec3(0.0);
-    for (int y = 0; y < 3; ++y) {
-        for (int x = 0; x < 3; ++x) {
-            sum += texture(sampler, uv + vec2(o[x], o[y]) * texel).rgb * (w[x] * w[y]);
-        }
-    }
-    fragColor = vec4(sum / 256.0 * alpha, alpha);
+    fragColor = vec4(texture(sampler, uv).rgb * alpha, alpha);
 }
 )";
 
@@ -311,6 +336,60 @@ int TachiBlurEffect::requestedEffectChainPosition() const
     return 20;
 }
 
+bool TachiBlurEffect::retake(Copy &copy, const RenderTarget &renderTarget, const RenderViewport &viewport, const QRect &sample, const QSize &size)
+{
+    if (!copy.taken || copy.taken->size() != size) {
+        copy.takenBuffer.reset();
+        copy.softBuffer.reset();
+        copy.taken = GLTexture::allocate(GL_RGBA8, size);
+        copy.soft = GLTexture::allocate(GL_RGBA8, size);
+        if (!copy.taken || !copy.soft) {
+            copy.taken.reset();
+            return false;
+        }
+        for (GLTexture *texture : {copy.taken.get(), copy.soft.get()}) {
+            texture->setFilter(GL_LINEAR);
+            texture->setWrapMode(GL_CLAMP_TO_EDGE);
+        }
+        copy.takenBuffer = std::make_unique<GLFramebuffer>(copy.taken.get());
+        copy.softBuffer = std::make_unique<GLFramebuffer>(copy.soft.get());
+    }
+    if (!copy.takenBuffer->valid() || !copy.softBuffer->valid()
+        || !copy.takenBuffer->blitFromRenderTarget(renderTarget, viewport, Rect(sample), Rect(QRect(QPoint(0, 0), size)))) {
+        return false;
+    }
+
+    if (!m_passShader) {
+        m_passShader = ShaderManager::instance()->generateCustomShader(ShaderTrait::MapTexture, QByteArray(s_passVertex), QByteArray(s_passFragment));
+        if (!m_passShader) {
+            return false;
+        }
+    }
+    const float w = size.width();
+    const float h = size.height();
+    const std::vector<GLVertex2D> quad{
+        {QVector2D(0, 0), QVector2D(0, 0)}, {QVector2D(w, 0), QVector2D(1, 0)}, {QVector2D(0, h), QVector2D(0, 1)},
+        {QVector2D(w, 0), QVector2D(1, 0)}, {QVector2D(w, h), QVector2D(1, 1)}, {QVector2D(0, h), QVector2D(0, 1)},
+    };
+    QMatrix4x4 projection;
+    projection.ortho(0, w, 0, h, -1, 1);
+
+    ShaderBinder binder(m_passShader.get());
+    GLShader *shader = binder.shader();
+    shader->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, projection);
+    shader->setUniform("texel", QVector2D(m_strength / w, m_strength / h));
+    shader->setUniform("sampler", 0);
+    GLFramebuffer::pushFramebuffer(copy.softBuffer.get());
+    GLVertexBuffer *vbo = GLVertexBuffer::streamingBuffer();
+    vbo->reset();
+    vbo->setVertices(quad);
+    copy.taken->bind();
+    vbo->render(GL_TRIANGLES);
+    copy.taken->unbind();
+    GLFramebuffer::popFramebuffer();
+    return true;
+}
+
 bool TachiBlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderViewport &viewport, EffectWindow *w,
                                  int mask, const Region &deviceRegion, WindowPaintData &data)
 {
@@ -362,22 +441,8 @@ bool TachiBlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
     }
     Copy &copy = *slot;
     const QSize needed(std::max(1, int(std::ceil(sample.width() * small))), std::max(1, int(std::ceil(sample.height() * small))));
-    const bool retake = copy.stale || copy.sample != sample || copy.scale != scale || !copy.texture
-        || effects->activeFullScreenEffect();
-    if (retake) {
-        if (!copy.texture || copy.texture->size() != needed) {
-            copy.framebuffer.reset();
-            copy.texture = GLTexture::allocate(GL_RGBA8, needed);
-            if (!copy.texture) {
-                m_copies.remove(w);
-                return effects->drawWindow(renderTarget, viewport, w, mask, deviceRegion, data);
-            }
-            copy.texture->setFilter(GL_LINEAR);
-            copy.texture->setWrapMode(GL_CLAMP_TO_EDGE);
-            copy.framebuffer = std::make_unique<GLFramebuffer>(copy.texture.get());
-        }
-        if (!copy.framebuffer->valid()
-            || !copy.framebuffer->blitFromRenderTarget(renderTarget, viewport, Rect(sample), Rect(QRect(QPoint(0, 0), needed)))) {
+    if (copy.stale || copy.sample != sample || copy.scale != scale || !copy.taken || effects->activeFullScreenEffect()) {
+        if (!retake(copy, renderTarget, viewport, sample, needed)) {
             copy.stale = true;
             return effects->drawWindow(renderTarget, viewport, w, mask, deviceRegion, data);
         }
@@ -387,11 +452,11 @@ bool TachiBlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
         copy.sample = sample;
         copy.scale = scale;
     }
-    GLTexture *texture = copy.texture.get();
+    GLTexture *texture = copy.soft.get();
 
     // Window-local point -> place in the small copy.
     const QSize textureSize = texture->size();
-    QMatrix4x4 localToUv = texture->matrix(NormalizedCoordinates);
+    QMatrix4x4 localToUv = copy.taken->matrix(NormalizedCoordinates); // both lie the same way up
     localToUv.scale(float(small / textureSize.width()), float(small / textureSize.height()));
     localToUv.translate(float(box.left() - sample.left()), float(box.top() - sample.top()));
 
@@ -403,7 +468,6 @@ bool TachiBlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
     GLShader *shader = binder.shader();
     shader->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, viewport.projectionMatrix());
     shader->setUniform("localToUv", localToUv);
-    shader->setUniform("texel", QVector2D(m_strength / textureSize.width(), m_strength / textureSize.height()));
     shader->setUniform("halfSize", QVector2D(box.width() * 0.5, box.height() * 0.5));
     shader->setUniform("radius", float(std::min(m_radius, std::min(box.width(), box.height()) / 2.0)));
     // The blur sits fully under the window; the window's own see-through
