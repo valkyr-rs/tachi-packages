@@ -8,21 +8,21 @@
 # Source/build validation is separate from device installation qualification.
 
 _auroraver=7.4.0
-_aurorarel=2
-pkgrel=2.2
+_aurorarel=22
+pkgrel=1.1
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
 # the PR's attached qualification evidence before channel publication.
-_commit=963c497ef6b6e42fd40e8ff03d91edac632baf95
-_sha256=98c9503f7097b0811411dc859eb3e4efe77c37abc87ae6be38b4c4c4aa8e9bcf
+_commit=4dc5a1efb3f64e89816f31702b03ba7047c9f112
+_sha256=201ec0bd0ef4f5708cda0debf576335d6e40301ead10c3475195188748813213
 
 # APFS (aurora-silicon/apfs kmod/) is built with this kernel and installed
 # with its modules, so modules_install signs it with this build's key and
 # 'modprobe apfs' works on a stock install. A module built against the headers
 # later would not carry that signature. Move the pin with the apfs repository.
-_apfs_commit=869600616d014b875442df488d4f043343eaca31
-_apfs_sha256=b881758f09c7d8bb3aba865030c060069a7b2e020c61aa50f8eb74261a04b6ff
+_apfs_commit=4974f85d6d45354e1596cad9c46cc697ab90d1cf
+_apfs_sha256=4b946e6a4ad334b11c399fbc03c8a77f26462e15f0af0dfc97a3f50d64acec61
 
 # 1 with a kernel pin whose configuration resolves CONFIG_ARM64_CTXR_EXECMEM=y
 # (aurora-silicon/linux#985), which keeps every kernel code page inside the
@@ -75,13 +75,17 @@ source=(validate-config.py "linux-${_commit}.tar.gz::https://codeload.github.com
         dtb-abi
         "0001-bore-cachy-aurora.patch"
         "0002-loop-writeback-only-dio.patch"
-        "0003-tachi-audit-fixes.patch"
         "0008-tcp-bbr3.patch"
         "0009-zram-cachyos.patch"
         "0011-cachyos-readahead-evdev.patch"
         "0012-adios-io-scheduler.patch"
-        "0013-m4-cpufreq-latency.patch"
+        "0003-tachi-audit-fixes.patch"
         "0014-brcmfmac-awake-on-adapter.patch"
+        "0013-m4-cpufreq-latency.patch"
+        "0020-aurora-feed-power-usb-sensors.patch"
+        "0021-aurora-feed-graphics.patch"
+        "0022-aurora-feed-screen-bluetooth.patch"
+        "0030-aurora24-release-fixes.patch"
         "tachi_clut224.ppm"
         "tachi.config")
 sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
@@ -93,17 +97,21 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             '26293576b6b9091cc8a725a85326b945f32fc87127878c8704d2f3927d58bd69'
             '85455ba75cdbb6ffbe90871154100f1d2bc271ec18071b5b98acf5bc7b1ec6b6'
             '4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865'
-            '7e866736dd102ac84cc084d20aa0794c07eb81a81fe37cea20d11a43f2ec98a4'
-            'ad0718e4b62d42fde919574e5be53b090cffc62cd11713ed41d5200b814fb108'
-            '336573163179a676fb8c535be00f6e1dcb690501047cf518f18e46dc90630788'
-            'd849abb81ee67cdd3725ca852447e3cd49e0f4f5b4d92854ab0893b5179cc934'
-            'e7e3d182a34b8a74ceeb6139d67bf5c5b696c5f6c618517b0741ee5c3bf9afb7'
-            '0dc8f50bd87d2f58640253c7c8ba5ef45f3f5bcd021cb81aef8dfeda42e440ec'
-            '7e0ca5a33300d3422eee355758c1a82ea86797cdb80e27e85844b6e924bca676'
-            '79f8a080a43cf00590c1853c7e6d9e8f1ba0572b89ce84a9bd142d1fc6bf55e4'
-            'ce997313b8a837321392a4ec0c6a82482d40e82bbe68f117eba40d8ce805e02a'
+            'b872bbc4d31fd03ab65c6aeac8b2bd84bdcc9ba44c1d2e85825300764c26aaf3'
+            'b20221fb3bab49af7039c9a1f5b03d99676cbb23ad108fe7058502df4c581be4'
+            '8d087336f7b1877baec1131e05e3226709180edc2d5c6c2cd114a283342e8500'
+            '900865d6cfad62905fa1ba01a39bb8d8ea0adb2ab24f523e439e5ff2ad8ac865'
+            '9b51b51da7643f3c67fe0ed01fd7d944b9147ec2eb1bcdd9c658e6ec7509c967'
+            '4e20f199e3ba9646c5528a545e7bac6ed3956d73010f790a9edd719c90a55742'
+            '16c4b0d308fa514c4d96e5cdac543c28d5459cfd2fd9b0272241176a6aceca31'
+            'f563fdcc8186022b53adceb2dc014b536040c535b9f4919be048d28124e40486'
+            'f55bf15aa6363da01d939b3e55bb76f61aeffed05bdd476bede596254da52d54'
+            '45d6d812cecd888c8d94fe64002b47307b8201b90ef2c9843a82cfc6df5db54e'
+            'e542c5ebf21b5da30420b42cfd299e5691dd28ff9f5602943401e74d80b2134f'
+            'df737347145f59736f2b980f2924aeb571999b0e3efb0bcefb6829d7f23e3263'
+            'e0a3823b307428f9fce5f2fc01c2ffb729a835784c8a5672d0cb70c97005c844'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
-            'c3aeb691cc3fe5934cb419538c01220da8083f0762f9235d8a91311bf4c115e4')
+            'e3d3c9475638862ea5b000bec6a993ebe777a9505d4a3581870d0c69fa41f8f4')
 
 
 # Kbuild takes ARCH literally and knows arm64, not aarch64.
@@ -306,7 +314,9 @@ _package_kernel() {
   # speaks only 1 and 2 and crash-loops against this kernel.
   # linux#3212 speaker mux grant: speakerguardd-v2 before eccb71c2 (-19) fails
   # the switch test and leaves speakers muted at the floor.
-  conflicts=(linux-asahi linux-aurora 'aurora-fido<0.2.0-2' 'speakerguardd-v2<1.0.0alpha.2-19')
+  conflicts=(linux-asahi linux-aurora 'aurora-fido<0.2.0-2' 'speakerguardd-v2<1.0.0alpha.2-19'
+             'mesa-aurora<1:27.0.0_devel.202612200109' 'vulkan-aurora<1:27.0.0_devel.202612200109'
+             'kwin-aurora<6.8.4.aurora1-8')
   replaces=(linux-aurora)
 
   local kernver="$(<$O/version)"

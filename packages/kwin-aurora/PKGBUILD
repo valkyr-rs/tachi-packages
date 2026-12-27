@@ -1,12 +1,14 @@
-# Aurora's 6.8.4.aurora1-6 with Tachi's allocator limit (0004-bound-allocator-
-# arenas.patch) and HDR colour profiles that keep dark shades (0009, for Control
-# Centre's display calibration). Then two of KDE's own fixes from its 6.8 branch
-# (eb4bc6e4, 72528efd: KWin reading parts of a window it has just removed); drop
-# them with 6.8.5. Last, 0010: with variable refresh always on, only a full-screen
-# window holds back the pointer and the rest of the desktop. Built against
-# libdisplay-info 0.4; the dependency names that release (each 0.x has its own
-# soname, and Arch's package doesn't declare it), so pacman refuses a mismatched
-# library instead of leaving a desktop that can't start.
+# Aurora's kwin recipe with the changes of its open pull request 1073 (hardware
+# video planes, the kept task switcher, pointer curves, multi-finger drag), then
+# Tachi's own: the allocator limit (0004-bound-allocator-arenas.patch), HDR
+# colour profiles that keep dark shades (0009, for Control Centre's display
+# calibration), two of KDE's fixes from its 6.8 branch (eb4bc6e4, 72528efd: KWin
+# reading parts of a window it has just removed; drop them with 6.8.5), and 0010:
+# with variable refresh always on, only a full-screen window holds back the
+# pointer and the rest of the desktop. Built against libdisplay-info 0.4; the
+# dependency names that release (each 0.x has its own soname, and Arch's package
+# doesn't declare it), so pacman refuses a mismatched library instead of leaving a
+# desktop that can't start.
 # Maintainer: Felix Yan <felixonmars@archlinux.org>
 # Maintainer: Antonio Rojas <arojas@archlinux.org>
 # Contributor: Andrea Scarpino <andrea@archlinux.org>
@@ -16,7 +18,7 @@ _pkgname=kwin
 _tag=6.8.4
 pkgver=6.8.4.aurora1
 _dirver=$(echo $_tag | cut -d. -f1-3)
-pkgrel=6.3
+pkgrel=13.1
 pkgdesc='An easy to use, but flexible, Wayland compositor, with an ambient white point'
 arch=(aarch64)
 url='https://kde.org/plasma-desktop/'
@@ -51,7 +53,7 @@ depends=(
   krunner
   kscreenlocker
   kservice
-  ksvg
+  'ksvg>=6.33.0'
   kwayland
   kwidgetsaddons
   kwindowsystem
@@ -117,6 +119,16 @@ source=(
   0006-output-boundary.patch
   0007-map-xf86info.patch
   0008-drm-bound-presentation-repair.patch
+  0009-perceived-brightness.patch
+  0010-hdr-not-offered.patch
+  2996437a4abacb9ef244ef0bf730fb069769f6f6.patch
+  0011-maximize-ignore-rounding.patch
+  0012-vrr-fallback-timer.patch
+  0013-tabbox-keep-switcher.patch
+  0014-libinput-custom-acceleration-profiles.patch
+  0015-libinput-multi-finger-drag.patch
+  0016-drm-legacy-yuv-color-properties-direct-scanout.patch
+  0017-drm-enable-apple-dcp-yuv-underlay-planes.patch
   0004-bound-allocator-arenas.patch
   0009-tachi-hdr-profile.patch
   eb4bc6e440dc6cf13af1b52ba9e3cbc3fcb60650.patch
@@ -133,11 +145,21 @@ sha256sums=('f5aab060c861f0961b747585da631d7bd781052d5096335af2afbec535daad2b'
             '8c7551b917b6b76162251b267a6207da28a5fa2c03999a07b6934eabd64e8422'
             '4e6bd45a87b1e155d9be5ff414269140cc3f59a14caadd907e0cc2ba7eefb7c7'
             '3662d3a8d4bf2191e7071c81d5c94fb9567dbda8e2f6fef40f123e78e0589d0f'
+            '2d26a3ab7642f52e708f6038b407ae38771fabd4c5875bb4a70f08c68b123ef5'
+            '09b04a01e494448605cc87be0c6c939d32ffba7339756327a31bce9ea2f7b938'
+            '4df51ee7f9ee2fae6a7c1bb3875adb93cbcf2a7daebfd81fd88c042605b03ac1'
+            'f18d1c2685f9fbaad7fd534428d30756a54526398162e8e35a9eb6b6e6e5363c'
+            '312c6c56e0a6725c400c1be415001b68d049a4009f83950f24c94347d5897aa3'
+            '13a7e6fc0257130212a6f02b204aaa519b0aaa8e7b37eea138c20b2dfa5b78ea'
+            '781f859f34c34cdfa544b8855db6e124b5ea00c326b985b30a038df5a53febeb'
+            '126cfa2249007a1a6c8347b0f885d80706518af15fdb260898773f1dc3e830bb'
+            'b064b680396e81493fe40eebcc4e3e86cc069a4151b657c96b59181e5b350c25'
+            '63f2c476656f9446e0240a8c05efad48e486996a6070b8f99972b6a69546ba92'
             '8fba524eb64d9698b0eaf63c7a9caae95b4d216b1ad9179484827313ae5ca7b2'
             '2a00fe4e116c7d352a4bf19f47dbdd1ddce9126c9063fc794da821a5dfd72855'
             '629cb89ce3ad1f8325bf5b8fd8571ad7a9a18b543bbd3d2337018284f453e250'
             '9faa12ae908cff536c989a1febc1c74ab00a9513d4a6afd8a35aefecbce38d82'
-            'aa05d57312108bbceb0270bb80e68a14a93804618d9f512b70dcbc84e1f3f555')
+            '199a9b5eeee6d019e8b75fe1dcc3b0b4584ad89ca53e89c148e7cf20a8dd7633')
 prepare() {
   cd $_pkgname-$_tag
   patch -Np1 -i ../610e4f3b0fa4c97838f28c981321e8ec2068aef2.patch
@@ -149,7 +171,17 @@ prepare() {
   patch -Np1 -F0 -i ../0006-output-boundary.patch
   patch -Np1 -F0 -i ../0007-map-xf86info.patch
   patch -Np1 -F0 -i ../0008-drm-bound-presentation-repair.patch
-  patch -Np1 -i ../0004-bound-allocator-arenas.patch
+  patch -Np1 -F0 -i ../0009-perceived-brightness.patch
+  patch -Np1 -F0 -i ../0010-hdr-not-offered.patch
+  patch -Np1 -F0 -i ../2996437a4abacb9ef244ef0bf730fb069769f6f6.patch
+  patch -Np1 -F0 -i ../0011-maximize-ignore-rounding.patch
+  patch -Np1 -F0 -i ../0012-vrr-fallback-timer.patch
+  patch -Np1 -F0 -i ../0013-tabbox-keep-switcher.patch
+  patch -Np1 -F0 -i ../0014-libinput-custom-acceleration-profiles.patch
+  patch -Np1 -F0 -i ../0015-libinput-multi-finger-drag.patch
+  patch -Np1 -F0 -i ../0016-drm-legacy-yuv-color-properties-direct-scanout.patch
+  patch -Np1 -F0 -i ../0017-drm-enable-apple-dcp-yuv-underlay-planes.patch
+  patch -Np1 -F0 -i ../0004-bound-allocator-arenas.patch
   patch -Np1 -F0 -i ../0009-tachi-hdr-profile.patch
   patch -Np1 -F0 -i ../eb4bc6e440dc6cf13af1b52ba9e3cbc3fcb60650.patch
   patch -Np1 -F0 -i ../72528efddeabe02056388ab3e50f56acca90cea1.patch

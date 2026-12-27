@@ -1,0 +1,314 @@
+From 68b6f67aca4d3a8ea9b14b32fdd540d6c27b2f2f Mon Sep 17 00:00:00 2001
+From: Leo Chiu <chgu82837@gmail.com>
+Date: Thu, 16 Jul 2026 13:30:38 +0800
+Subject: [PATCH] backends/libinput: expose multi-finger drag configuration
+
+CCBUG: 433923
+[Aurora: the test reads the finger count as a number, not as a bool.]
+---
+ autotests/libinput/device_test.cpp   | 104 +++++++++++++++++++++++++++
+ autotests/libinput/mock_libinput.cpp |  27 +++++++
+ autotests/libinput/mock_libinput.h   |   4 ++
+ src/backends/libinput/device.cpp     |  21 ++++++
+ src/backends/libinput/device.h       |  22 ++++++
+ 5 files changed, 178 insertions(+)
+
+diff --git a/autotests/libinput/device_test.cpp b/autotests/libinput/device_test.cpp
+index d65d68ed45c..3faf1bc7903 100644
+--- a/autotests/libinput/device_test.cpp
++++ b/autotests/libinput/device_test.cpp
+@@ -114,6 +114,10 @@ private Q_SLOTS:
+     void testTapDragLockEnabledByDefault();
+     void testTapDragLock_data();
+     void testTapDragLock();
++    void testDefaultThreeFingerDrag_data();
++    void testDefaultThreeFingerDrag();
++    void testThreeFingerDrag_data();
++    void testThreeFingerDrag();
+     void testMiddleEmulation_data();
+     void testMiddleEmulation();
+     void testNaturalScroll_data();
+@@ -145,6 +149,8 @@ private Q_SLOTS:
+     void testLoadTapAndDrag();
+     void testLoadTapDragLock_data();
+     void testLoadTapDragLock();
++    void testLoadThreeFingerDrag_data();
++    void testLoadThreeFingerDrag();
+     void testLoadMiddleButtonEmulation_data();
+     void testLoadMiddleButtonEmulation();
+     void testLoadNaturalScroll_data();
+@@ -1302,6 +1308,73 @@ void TestLibinputDevice::testTapDragLock()
+     QCOMPARE(dbusProperty<bool>(d.sysName(), "tapDragLock"), expectedValue);
+ }
+ 
++void TestLibinputDevice::testDefaultThreeFingerDrag_data()
++{
++    QTest::addColumn<int>("fingerCount");
++    QTest::addColumn<int>("expectedFingerCount");
++
++    QTest::newRow("three fingers") << 3 << 3;
++    QTest::newRow("four fingers") << 4 << 4;
++    QTest::newRow("disabled") << 0 << 0;
++    QTest::newRow("invalid") << 2 << 0;
++}
++
++void TestLibinputDevice::testDefaultThreeFingerDrag()
++{
++    QFETCH(int, fingerCount);
++    libinput_device device;
++    device.threeFingerDragFingerCount = 4;
++    device.defaultThreeFingerDrag = fingerCount;
++
++    Device d(&device);
++    QCOMPARE(d.multiFingerDragMaxFingerCount(), 4);
++    QCOMPARE(d.property("multiFingerDragMaxFingerCount").toInt(), 4);
++    QFETCH(int, expectedFingerCount);
++    QCOMPARE(d.defaultMultiFingerDrag(), expectedFingerCount);
++    QCOMPARE(d.property("defaultMultiFingerDrag").toInt(), expectedFingerCount);
++    QCOMPARE(dbusProperty<int>(d.sysName(), "defaultMultiFingerDrag"), expectedFingerCount);
++}
++
++void TestLibinputDevice::testThreeFingerDrag_data()
++{
++    QTest::addColumn<int>("fingerCount");
++    QTest::addColumn<int>("initValue");
++    QTest::addColumn<int>("setValue");
++    QTest::addColumn<bool>("setShouldFail");
++    QTest::addColumn<int>("expectedValue");
++
++    QTest::newRow("enable three fingers") << 4 << 0 << 3 << false << 3;
++    QTest::newRow("enable four fingers") << 4 << 3 << 4 << false << 4;
++    QTest::newRow("disable") << 4 << 4 << 0 << false << 0;
++    QTest::newRow("set fails") << 4 << 3 << 4 << true << 3;
++    QTest::newRow("four fingers unsupported") << 3 << 3 << 4 << false << 3;
++    QTest::newRow("drag unsupported") << 2 << 0 << 3 << false << 0;
++}
++
++void TestLibinputDevice::testThreeFingerDrag()
++{
++    QFETCH(int, fingerCount);
++    QFETCH(int, initValue);
++    QFETCH(bool, setShouldFail);
++    libinput_device device;
++    device.threeFingerDragFingerCount = fingerCount;
++    device.threeFingerDrag = initValue;
++    device.setThreeFingerDragReturnValue = setShouldFail;
++
++    Device d(&device);
++    QCOMPARE(d.multiFingerDragMaxFingerCount(), fingerCount);
++    QCOMPARE(d.multiFingerDrag(), initValue);
++    QCOMPARE(d.property("multiFingerDrag").toInt(), initValue);
++
++    QSignalSpy changedSpy(&d, &Device::multiFingerDragChanged);
++    QFETCH(int, setValue);
++    d.setMultiFingerDrag(setValue);
++    QFETCH(int, expectedValue);
++    QCOMPARE(d.multiFingerDrag(), expectedValue);
++    QCOMPARE(changedSpy.isEmpty(), initValue == expectedValue);
++    QCOMPARE(dbusProperty<int>(d.sysName(), "multiFingerDrag"), expectedValue);
++}
++
+ void TestLibinputDevice::testMiddleEmulation_data()
+ {
+     QTest::addColumn<bool>("initValue");
+@@ -2055,6 +2128,37 @@ void TestLibinputDevice::testLoadTapDragLock()
+     }
+ }
+ 
++void TestLibinputDevice::testLoadThreeFingerDrag_data()
++{
++    QTest::addColumn<int>("initValue");
++    QTest::addColumn<int>("configValue");
++
++    QTest::newRow("off -> three") << 0 << 3;
++    QTest::newRow("three -> four") << 3 << 4;
++    QTest::newRow("four -> off") << 4 << 0;
++}
++
++void TestLibinputDevice::testLoadThreeFingerDrag()
++{
++    auto config = KSharedConfig::openConfig(QString(), KConfig::SimpleConfig);
++    KConfigGroup inputConfig(config, QStringLiteral("Test"));
++    QFETCH(int, configValue);
++    QFETCH(int, initValue);
++    inputConfig.writeEntry("MultiFingerDrag", configValue);
++
++    libinput_device device;
++    device.threeFingerDragFingerCount = 4;
++    device.threeFingerDrag = initValue;
++
++    Device d(&device);
++    d.setConfig(inputConfig);
++    d.loadConfiguration();
++    QCOMPARE(d.multiFingerDrag(), configValue);
++
++    d.setMultiFingerDrag(initValue);
++    QCOMPARE(inputConfig.readEntry("MultiFingerDrag", configValue), initValue);
++}
++
+ void TestLibinputDevice::testLoadMiddleButtonEmulation_data()
+ {
+     QTest::addColumn<bool>("initValue");
+diff --git a/autotests/libinput/mock_libinput.cpp b/autotests/libinput/mock_libinput.cpp
+index 9f65b02bd1b..124c2e294f4 100644
+--- a/autotests/libinput/mock_libinput.cpp
++++ b/autotests/libinput/mock_libinput.cpp
+@@ -153,6 +153,33 @@ enum libinput_config_status libinput_device_config_tap_set_drag_lock_enabled(str
+     return LIBINPUT_CONFIG_STATUS_INVALID;
+ }
+ 
++int libinput_device_config_3fg_drag_get_finger_count(struct libinput_device *device)
++{
++    return device->threeFingerDragFingerCount;
++}
++
++enum libinput_config_3fg_drag_state libinput_device_config_3fg_drag_get_default_enabled(struct libinput_device *device)
++{
++    return device->defaultThreeFingerDrag == 4 ? LIBINPUT_CONFIG_3FG_DRAG_ENABLED_4FG : device->defaultThreeFingerDrag == 3 ? LIBINPUT_CONFIG_3FG_DRAG_ENABLED_3FG
++                                                                                                                            : LIBINPUT_CONFIG_3FG_DRAG_DISABLED;
++}
++
++enum libinput_config_3fg_drag_state libinput_device_config_3fg_drag_get_enabled(struct libinput_device *device)
++{
++    return device->threeFingerDrag == 4 ? LIBINPUT_CONFIG_3FG_DRAG_ENABLED_4FG : device->threeFingerDrag == 3 ? LIBINPUT_CONFIG_3FG_DRAG_ENABLED_3FG
++                                                                                                              : LIBINPUT_CONFIG_3FG_DRAG_DISABLED;
++}
++
++enum libinput_config_status libinput_device_config_3fg_drag_set_enabled(struct libinput_device *device, enum libinput_config_3fg_drag_state enable)
++{
++    if (device->setThreeFingerDragReturnValue == 0 && device->threeFingerDragFingerCount >= 3) {
++        device->threeFingerDrag = enable == LIBINPUT_CONFIG_3FG_DRAG_ENABLED_4FG ? 4 : enable == LIBINPUT_CONFIG_3FG_DRAG_ENABLED_3FG ? 3
++                                                                                                                                      : 0;
++        return LIBINPUT_CONFIG_STATUS_SUCCESS;
++    }
++    return LIBINPUT_CONFIG_STATUS_INVALID;
++}
++
+ int libinput_device_config_dwt_is_available(struct libinput_device *device)
+ {
+     return device->supportsDisableWhileTyping;
+diff --git a/autotests/libinput/mock_libinput.h b/autotests/libinput/mock_libinput.h
+index 062888d0a2d..89cf9ce68cf 100644
+--- a/autotests/libinput/mock_libinput.h
++++ b/autotests/libinput/mock_libinput.h
+@@ -42,6 +42,10 @@ struct libinput_device
+     bool tapAndDrag = false;
+     bool tapDragLockEnabledByDefault = false;
+     bool tapDragLock = false;
++    int threeFingerDragFingerCount = 0;
++    int defaultThreeFingerDrag = 0;
++    int threeFingerDrag = 0;
++    int setThreeFingerDragReturnValue = 0;
+     bool supportsDisableWhileTyping = false;
+     bool supportsPointerAcceleration = false;
+     bool supportsLeftHanded = false;
+diff --git a/src/backends/libinput/device.cpp b/src/backends/libinput/device.cpp
+index 077a013d082..23d145d7482 100644
+--- a/src/backends/libinput/device.cpp
++++ b/src/backends/libinput/device.cpp
+@@ -144,6 +144,7 @@ enum class ConfigKey {
+     LmrTapButtonMap,
+     TapAndDrag,
+     TapDragLock,
++    MultiFingerDrag,
+     MiddleButtonEmulation,
+     NaturalScroll,
+     ScrollMethod,
+@@ -252,6 +253,7 @@ static const QMap<ConfigKey, std::shared_ptr<ConfigDataBase>> s_configData{
+     {ConfigKey::TapToClick, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("TapToClick"), &Device::setTapToClick, &Device::tapToClickEnabledByDefault)},
+     {ConfigKey::TapAndDrag, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("TapAndDrag"), &Device::setTapAndDrag, &Device::tapAndDragEnabledByDefault)},
+     {ConfigKey::TapDragLock, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("TapDragLock"), &Device::setTapDragLock, &Device::tapDragLockEnabledByDefault)},
++    {ConfigKey::MultiFingerDrag, std::make_shared<ConfigData<int>>(QByteArrayLiteral("MultiFingerDrag"), &Device::setMultiFingerDrag, &Device::defaultMultiFingerDrag)},
+     {ConfigKey::MiddleButtonEmulation, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("MiddleButtonEmulation"), &Device::setMiddleEmulation, &Device::middleEmulationEnabledByDefault)},
+     {ConfigKey::LmrTapButtonMap, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("LmrTapButtonMap"), &Device::setLmrTapButtonMap, &Device::lmrTapButtonMapEnabledByDefault)},
+     {ConfigKey::NaturalScroll, std::make_shared<ConfigData<bool>>(QByteArrayLiteral("NaturalScroll"), &Device::setNaturalScroll, &Device::naturalScrollEnabledByDefault)},
+@@ -363,6 +365,11 @@ Device::Device(libinput_device *device, QObject *parent)
+     , m_tapAndDrag(libinput_device_config_tap_get_drag_enabled(m_device))
+     , m_tapDragLockEnabledByDefault(libinput_device_config_tap_get_default_drag_lock_enabled(m_device))
+     , m_tapDragLock(libinput_device_config_tap_get_drag_lock_enabled(m_device))
++    , m_multiFingerDragMaxFingerCount(libinput_device_config_3fg_drag_get_finger_count(m_device))
++    , m_defaultMultiFingerDrag(
++          libinput_device_config_3fg_drag_get_default_enabled(m_device) == LIBINPUT_CONFIG_3FG_DRAG_ENABLED_4FG ? 4 : (libinput_device_config_3fg_drag_get_default_enabled(m_device) == LIBINPUT_CONFIG_3FG_DRAG_ENABLED_3FG ? 3 : 0))
++    , m_multiFingerDrag(
++          libinput_device_config_3fg_drag_get_enabled(m_device) == LIBINPUT_CONFIG_3FG_DRAG_ENABLED_4FG ? 4 : (libinput_device_config_3fg_drag_get_enabled(m_device) == LIBINPUT_CONFIG_3FG_DRAG_ENABLED_3FG ? 3 : 0))
+     , m_supportsDisableWhileTyping(libinput_device_config_dwt_is_available(m_device))
+     , m_supportsPointerAcceleration(libinput_device_config_accel_is_available(m_device))
+     , m_supportsLeftHanded(libinput_device_config_left_handed_is_available(m_device))
+@@ -761,6 +768,20 @@ CONFIG(setMiddleEmulation, m_supportsMiddleEmulation == false, middle_emulation_
+ 
+ #undef CONFIG
+ 
++void Device::setMultiFingerDrag(int fingerCount)
++{
++    if ((fingerCount != 0 && fingerCount != 3 && fingerCount != 4) || fingerCount > m_multiFingerDragMaxFingerCount) {
++        return;
++    }
++    const auto state = fingerCount == 4 ? LIBINPUT_CONFIG_3FG_DRAG_ENABLED_4FG : fingerCount == 3 ? LIBINPUT_CONFIG_3FG_DRAG_ENABLED_3FG
++                                                                                                  : LIBINPUT_CONFIG_3FG_DRAG_DISABLED;
++    if (libinput_device_config_3fg_drag_set_enabled(m_device, state) == LIBINPUT_CONFIG_STATUS_SUCCESS && m_multiFingerDrag != fingerCount) {
++        m_multiFingerDrag = fingerCount;
++        writeEntry(ConfigKey::MultiFingerDrag, m_multiFingerDrag);
++        Q_EMIT multiFingerDragChanged();
++    }
++}
++
+ void Device::setEnabled(bool set)
+ {
+     if (!m_supportsDisableEvents) {
+diff --git a/src/backends/libinput/device.h b/src/backends/libinput/device.h
+index 46009131258..c83ec13fdfa 100644
+--- a/src/backends/libinput/device.h
++++ b/src/backends/libinput/device.h
+@@ -126,6 +126,10 @@ class KWIN_EXPORT Device : public InputDevice
+     Q_PROPERTY(bool tapDragLockEnabledByDefault READ tapDragLockEnabledByDefault CONSTANT)
+     Q_PROPERTY(bool tapDragLock READ isTapDragLock WRITE setTapDragLock NOTIFY tapDragLockChanged)
+ 
++    Q_PROPERTY(int multiFingerDragMaxFingerCount READ multiFingerDragMaxFingerCount CONSTANT)
++    Q_PROPERTY(int defaultMultiFingerDrag READ defaultMultiFingerDrag CONSTANT)
++    Q_PROPERTY(int multiFingerDrag READ multiFingerDrag WRITE setMultiFingerDrag NOTIFY multiFingerDragChanged)
++
+     Q_PROPERTY(bool supportsMiddleEmulation READ supportsMiddleEmulation CONSTANT)
+     Q_PROPERTY(bool middleEmulationEnabledByDefault READ middleEmulationEnabledByDefault CONSTANT)
+     Q_PROPERTY(bool middleEmulation READ isMiddleEmulation WRITE setMiddleEmulation NOTIFY middleEmulationChanged)
+@@ -321,6 +325,20 @@ public:
+         return m_tapDragLock;
+     }
+     void setTapDragLock(bool set);
++    int multiFingerDragMaxFingerCount() const
++    {
++        return m_multiFingerDragMaxFingerCount;
++    }
++    int defaultMultiFingerDrag() const
++    {
++        const int fingerCount = defaultValue("MultiFingerDrag", m_defaultMultiFingerDrag);
++        return (fingerCount == 3 || fingerCount == 4) && fingerCount <= m_multiFingerDragMaxFingerCount ? fingerCount : 0;
++    }
++    int multiFingerDrag() const
++    {
++        return m_multiFingerDrag;
++    }
++    void setMultiFingerDrag(int fingerCount);
+     bool supportsDisableWhileTyping() const
+     {
+         return m_supportsDisableWhileTyping;
+@@ -824,6 +842,7 @@ Q_SIGNALS:
+     void tapToClickChanged();
+     void tapAndDragChanged();
+     void tapDragLockChanged();
++    void multiFingerDragChanged();
+     void middleEmulationChanged();
+     void naturalScrollChanged();
+     void scrollMethodChanged();
+@@ -888,6 +907,9 @@ private:
+     bool m_tapAndDrag;
+     bool m_tapDragLockEnabledByDefault;
+     bool m_tapDragLock;
++    int m_multiFingerDragMaxFingerCount;
++    int m_defaultMultiFingerDrag;
++    int m_multiFingerDrag;
+     bool m_supportsDisableWhileTyping;
+     bool m_supportsPointerAcceleration;
+     bool m_supportsLeftHanded;
+-- 
+GitLab
+

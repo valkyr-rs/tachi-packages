@@ -56,7 +56,7 @@ Signed-off-by: Jens Axboe <axboe@kernel.dk>
  1 file changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/block/loop.c b/drivers/block/loop.c
-index a3325ce..0c84eb7 100644
+index a3325ceab484..0c84eb790d99 100644
 --- a/drivers/block/loop.c
 +++ b/drivers/block/loop.c
 @@ -986,14 +986,16 @@ static int loop_configure(struct loop_device *lo, blk_mode_t mode,

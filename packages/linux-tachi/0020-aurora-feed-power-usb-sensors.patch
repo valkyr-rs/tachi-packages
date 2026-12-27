@@ -1,0 +1,4511 @@
+Open Aurora pull requests for CPU clocks and idle, power gating, Thunderbolt, USB, sensors, touch bar and the M4 Max SSD, from the list at
+https://axxzywastaken.github.io/aurora-feed/ (27 December 2026).
+
+They are not in Aurora's main yet: drop each one here when Aurora merges it.
+The in-kernel test files are left out, because Tachi does not build them.
+
+Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
+plus Tachi's patches before this one.
+
+Changes:
+  AxxzyWasTaken: arm64: dts: apple: t6041-j614c-j616c: enable SN012776 shutdown-dance
+  AxxzyWasTaken: PCI: apple: arm T6041 AXI2AF idle fabric gating at probe
+  AxxzyWasTaken: pmdomain: apple: lower audited unused boot-CLKGATE domains to PWRGATE
+  AxxzyWasTaken: dt-bindings: nvme: apple: document optional axi2af reg on T6041
+  AxxzyWasTaken: nvme-apple: arm cold-boot axi2af-ans gating on T6041
+  AxxzyWasTaken: HID: appletb-kbd: defer Fn mode switches out of atomic input event context
+  AxxzyWasTaken: hwmon: macsmc: add short per-sensor temperature TTL cache to reduce SMC churn
+  AxxzyWasTaken: phy: apple: t6040-usb2: do not poison sleep_ret on refused sleep_enter
+  AxxzyWasTaken: phy: apple: t6040-usb2: power off bootloader-enabled unused eUSB2 PHYs
+  AxxzyWasTaken: thunderbolt: validate upstream port bounds and DROM dual-link pairings
+  AxxzyWasTaken: thunderbolt: fix control request UAF and stack corruption in ctl.c
+  AxxzyWasTaken: thunderbolt: bound DAG amplification in XDomain property parsing
+  AxxzyWasTaken: net: thunderbolt: fix short-head RX panic and TX checksum bounds
+  AxxzyWasTaken: soc: apple: clpc: require two busy samples for third-quartile CPU lift
+  AxxzyWasTaken: soc: apple: clpc: refine t6041 DCS/SOC ladder and step down hold decay
+  AxxzyWasTaken: soc: apple: clpc: lower t6041 q=0/q=1 DCS floor so idle min_freq reaches DCS 0
+  AxxzyWasTaken: cpufreq: apple-soc: defer cluster unpark past IRQ-only idle wakes
+  AxxzyWasTaken: cpuidle: apple: allow M4+ WFI state0 to participate in cluster parking
+  AxxzyWasTaken: cpufreq: apple-soc: cancel verify_timer at park_pstate and before idle-park gate
+
+diff --git a/Documentation/devicetree/bindings/nvme/apple,nvme-ans.yaml b/Documentation/devicetree/bindings/nvme/apple,nvme-ans.yaml
+index 7b0906ff0feb..76b2224385fd 100644
+--- a/Documentation/devicetree/bindings/nvme/apple,nvme-ans.yaml
++++ b/Documentation/devicetree/bindings/nvme/apple,nvme-ans.yaml
+@@ -50,6 +50,7 @@ properties:
+       - description: ANS2 co-processor control registers
+       - description: NVMMU registers, a separate region since T8132 (and
+           on T604x)
++      - description: Optional AXI2AF idle fabric gating registers (T6041)
+ 
+   reg-names:
+     oneOf:
+@@ -58,6 +59,7 @@ properties:
+           - const: nvme
+           - const: ans
+           - const: nvmmu
++          - const: axi2af
+       - items:
+           - const: nvme
+           - const: nvmmu
+@@ -191,6 +193,21 @@ allOf:
+         reg-names:
+           maxItems: 2
+ 
++  - if:
++      properties:
++        compatible:
++          contains:
++            enum:
++              - apple,t6050-nvme-ans2
++              - apple,t8132-nvme-ans2
++              - apple,t8140-nvme-ans2
++    then:
++      properties:
++        reg:
++          maxItems: 3
++        reg-names:
++          maxItems: 3
++
+   - if:
+       properties:
+         compatible:
+diff --git a/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi b/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
+index 4eb8b9994a80..004d9f7e251e 100644
+--- a/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
++++ b/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
+@@ -2829,3 +2829,32 @@ &ps_nub_spi0 {
+ &ps_nub_ocla {
+ 	status = "okay";
+ };
++
++/*
++ * Enable Apple's SN012776 hidden-page software-shutdown sequence on all six
++ * speaker amps (keeping SDZ-supply and apple,sdz-group-fail-closed from
++ * t604x-j614-j616.dtsi intact) so idle amps enter full software shutdown.
++ */
++&speaker_left_woof1 {
++	apple,shutdown-dance;
++};
++
++&speaker_left_woof2 {
++	apple,shutdown-dance;
++};
++
++&speaker_left_tweet {
++	apple,shutdown-dance;
++};
++
++&speaker_right_woof1 {
++	apple,shutdown-dance;
++};
++
++&speaker_right_woof2 {
++	apple,shutdown-dance;
++};
++
++&speaker_right_tweet {
++	apple,shutdown-dance;
++};
+diff --git a/arch/arm64/boot/dts/apple/t6041.dtsi b/arch/arm64/boot/dts/apple/t6041.dtsi
+index d2d87c9f3192..81c501c02d33 100644
+--- a/arch/arm64/boot/dts/apple/t6041.dtsi
++++ b/arch/arm64/boot/dts/apple/t6041.dtsi
+@@ -870,6 +870,14 @@ t6041_sleep: sleep-controller@508304000 {
+ #include "t604x-usb4-mbox.dtsi"
+ };
+ 
++&nvme {
++	reg = <0x4 0x4dcc0000 0x0 0x10000>,
++	      <0x4 0x09600000 0x0 0x4000>,
++	      <0x4 0x0dcc0000 0x0 0x60000>,
++	      <0x4 0x0b000100 0x0 0x10>;
++	reg-names = "nvme", "ans", "nvmmu", "axi2af";
++};
++
+ &pmgr {
+ 	ps_aes: power-controller@1b0 {
+ 		compatible = "apple,t6041-pmgr-pwrstate", "apple,t8103-pmgr-pwrstate";
+diff --git a/drivers/cpufreq/apple-soc-cpufreq.c b/drivers/cpufreq/apple-soc-cpufreq.c
+index fda9897a0560..6fb4dd99de55 100644
+--- a/drivers/cpufreq/apple-soc-cpufreq.c
++++ b/drivers/cpufreq/apple-soc-cpufreq.c
+@@ -1413,25 +1413,31 @@ static int apple_soc_cpufreq_drain(struct apple_cpu_priv *priv)
+  * A cluster whose CPUs are all idle is moved to its slowest state instead,
+  * and back to cpufreq's request when the first of them wakes.
+  *
+- * The deepest idle state calls apple_soc_cpufreq_park_enter() before its CPU
+- * idles and apple_soc_cpufreq_park_exit() once it wakes, see
+- * <linux/soc/apple/cpuidle.h>. A CPU takes part only if its CPU latency
+- * limit allows a transition of the cluster: it runs at the slowest state
+- * until the restore is done. The last CPU of the cluster to take part parks
+- * it, unless one of them has a timer due within APPLE_PARK_MIN_IDLE_NS. An
+- * offline CPU never takes part, so a cluster with an offline CPU does not
+- * park, and a CPU coming online never finds its cluster parked.
++ * The idle state calls apple_soc_cpufreq_park_enter() before its CPU idles
++ * and apple_soc_cpufreq_park_exit() once WFI returns (still with interrupts
++ * off), see <linux/soc/apple/cpuidle.h>. A CPU takes part only if its CPU
++ * latency limit allows a transition of the cluster: it runs at the slowest
++ * state until the restore is done, and if a tighter latency limit arrives
++ * while parked it restores immediately. The last CPU of the cluster to take
++ * part parks it, unless one of them has a timer due within
++ * APPLE_PARK_MIN_IDLE_NS. An offline CPU never takes part, so a cluster with
++ * an offline CPU does not park, and a CPU coming online never finds its
++ * cluster parked.
+  *
+  * park_idle counts the CPUs taking part, and the wakeups among them; the
+  * cluster's parked flag is set under its lock. The last CPU in sets the flag
+  * and reads park_idle again before it writes the park request; a waking CPU
+  * counts itself out before it reads the flag; both with full barriers. So
+- * either the park is called off, or every CPU that wakes after it sees it,
+- * and takes the lock to restore the cluster before it runs anything. The
+- * park is also called off if any CPU has woken since the last CPU counted
+- * itself in, so the timers it read are those of the CPUs' current idle. Only
+- * the last CPU in and the waking CPUs that find the cluster parked take the
+- * lock, and no holder of the lock waits for the cluster.
++ * either the park is called off, or every CPU that wakes after it sees the
++ * flag set. Waking from WFI counts the CPU out so no concurrent CPU starts a
++ * new park, but defers the DVFS restore until apple_soc_cpufreq_park_unpark()
++ * runs on idle-loop exit for runnable work (or a cpufreq request/limit
++ * supersedes parking). Short interrupt-only wakes that return to idle without
++ * rescheduling therefore leave the cluster parked with no DVFS writes and no
++ * verify timer arms. The park is also called off if any CPU has woken since
++ * the last CPU counted itself in, so the timers it read are those of the CPUs'
++ * current idle. Only the last CPU in and CPUs that actually restore a parked
++ * cluster take the lock, and no holder of the lock waits for the cluster.
+  *
+  * Nothing in the idle path waits for the cluster. A park request takes as
+  * long as any transition; a CPU that wakes before it is done leaves the
+@@ -1441,7 +1447,11 @@ static int apple_soc_cpufreq_drain(struct apple_cpu_priv *priv)
+  * so a parked cluster's timer runs only for an owed restore; if the last
+  * transition has already settled in hardware with no follow-up switch pending,
+  * the parking path verifies it inline and cancels the queued verify timer
+- * (bailing out if its callback is already running or if another cluster CPU
++ * (even when the cluster is already at park_pstate, so an already-settled
++ * drop to the lowest state does not arm a wakeup, and before the
++ * APPLE_PARK_MIN_IDLE_NS gate when verify_timer itself is the calling CPU's
++ * earliest timer, refreshing the CPU's reprogrammed next timer afterwards;
++ * bailing out if its callback is already running or if another cluster CPU
+  * already has a wakeup due by the timer's expiry, since cancelling a remote
+  * hrtimer does not reprogram that CPU's clockevent) so a short burst after a
+  * fast-switch write can park at once instead of waiting for the lazy verify
+@@ -1493,6 +1503,12 @@ static void apple_soc_cpufreq_park_flush(struct apple_cpu_priv *priv)
+ 	readq(priv->reg_base + APPLE_DVFS_CMD);
+ }
+ 
++static ktime_t apple_soc_cpufreq_next_hrtimer(void)
++{
++	KUNIT_STATIC_STUB_REDIRECT(apple_soc_cpufreq_next_hrtimer);
++	return apple_cpuidle_next_hrtimer();
++}
++
+ /*
+  * Parks the cluster if it can, for the last CPU in, whose count made
+  * priv->park_idle @idle. Called with priv->lock held.
+@@ -1500,20 +1516,56 @@ static void apple_soc_cpufreq_park_flush(struct apple_cpu_priv *priv)
+ static void apple_soc_cpufreq_park_now(struct apple_cpu_priv *priv, u64 idle,
+ 				       bool from_verify)
+ {
+-	ktime_t now, next = KTIME_MAX, other_next = KTIME_MAX;
++	ktime_t now, min_idle, next, self_next = KTIME_MAX, other_next = KTIME_MAX;
+ 	unsigned int cpu, self = smp_processor_id();
++	bool self_in_cluster = false;
++	bool verify_active;
+ 	u64 reg;
+ 
+ 	if (priv->parked || priv->park_failed || priv->transition_failed ||
+ 	    priv->waited || !priv->policy ||
+ 	    !READ_ONCE(priv->policy->fast_switch_enabled) ||
+ 	    priv->pending_pstate >= 0 ||
+-	    priv->expected_pstate == priv->park_pstate ||
+-	    !apple_soc_cpufreq_park_allowed(priv) ||
+ 	    (from_verify && hrtimer_is_queued(&priv->verify_timer)))
+ 		return;
+ 
++	verify_active = !from_verify && hrtimer_active(&priv->verify_timer);
++
++	/*
++	 * If cpufreq already targeted park_pstate, there is nothing to park,
++	 * but a settled lazy verify_timer would otherwise stay armed and wake
++	 * an idle CPU just to observe the accepted state. Verify it inline
++	 * and cancel the timer before returning.
++	 */
++	if (priv->expected_pstate == priv->park_pstate) {
++		ktime_t verify_expires;
++		int canceled;
++
++		if (!verify_active || priv->park_unreported ||
++		    priv->failure_unreported)
++			return;
++		reg = readq_relaxed(priv->reg_base + APPLE_DVFS_CMD);
++		if ((reg & APPLE_DVFS_CMD_BUSY) ||
++		    FIELD_GET(APPLE_DVFS_CMD_PS1, reg) != priv->expected_pstate)
++			return;
++		verify_expires = hrtimer_get_expires(&priv->verify_timer);
++		canceled = hrtimer_try_to_cancel(&priv->verify_timer);
++		if (canceled < 0)
++			return;
++		priv->verify_from_restore = false;
++		if (canceled > 0 && cpumask_test_cpu(self, &priv->park_cpus) &&
++		    ktime_compare(READ_ONCE(*per_cpu_ptr(priv->park_next, self)),
++				  verify_expires) == 0)
++			WRITE_ONCE(*per_cpu_ptr(priv->park_next, self),
++				   apple_soc_cpufreq_next_hrtimer());
++		return;
++	}
++
++	if (!apple_soc_cpufreq_park_allowed(priv))
++		return;
++
+ 	now = ktime_get();
++	min_idle = ktime_add_ns(now, APPLE_PARK_MIN_IDLE_NS);
+ 
+ 	/*
+ 	 * Each CPU wrote its next timer before its fully ordered count, which
+@@ -1523,11 +1575,26 @@ static void apple_soc_cpufreq_park_now(struct apple_cpu_priv *priv, u64 idle,
+ 	for_each_cpu(cpu, &priv->park_cpus) {
+ 		ktime_t cpu_next = READ_ONCE(*per_cpu_ptr(priv->park_next, cpu));
+ 
+-		next = min(next, cpu_next);
+-		if (cpu != self)
++		if (cpu == self) {
++			self_next = cpu_next;
++			self_in_cluster = true;
++		} else {
+ 			other_next = min(other_next, cpu_next);
++		}
+ 	}
+-	if (ktime_before(next, ktime_add_ns(now, APPLE_PARK_MIN_IDLE_NS)))
++
++	/*
++	 * Another cluster CPU waking within APPLE_PARK_MIN_IDLE_NS cannot be
++	 * extended by cancelling a local timer. If this CPU's next timer is
++	 * within APPLE_PARK_MIN_IDLE_NS and is not verify_timer itself, another
++	 * local timer will wake it too soon to park.
++	 */
++	if (ktime_before(other_next, min_idle))
++		return;
++	if (ktime_before(self_next, min_idle) &&
++	    (!verify_active || !self_in_cluster ||
++	     ktime_compare(self_next,
++			   hrtimer_get_expires(&priv->verify_timer)) != 0))
+ 		return;
+ 
+ 	/* The last request still running or refused: the verify timer's. */
+@@ -1536,7 +1603,10 @@ static void apple_soc_cpufreq_park_now(struct apple_cpu_priv *priv, u64 idle,
+ 	    FIELD_GET(APPLE_DVFS_CMD_PS1, reg) != priv->expected_pstate)
+ 		return;
+ 
+-	if (!from_verify && hrtimer_active(&priv->verify_timer)) {
++	if (verify_active) {
++		ktime_t verify_expires = hrtimer_get_expires(&priv->verify_timer);
++		int canceled;
++
+ 		/*
+ 		 * Keep the lazy verify timer as a minimum dwell after an unpark
+ 		 * restore so rapid IRQ/IPI/futex wakes every 100-300 us cannot
+@@ -1558,8 +1628,7 @@ static void apple_soc_cpufreq_park_now(struct apple_cpu_priv *priv, u64 idle,
+ 		 * CPU), leave verify_timer queued rather than parking only to
+ 		 * be unparked by the stale clockevent wakeup.
+ 		 */
+-		if (ktime_compare(other_next,
+-				  hrtimer_get_expires(&priv->verify_timer)) <= 0)
++		if (ktime_compare(other_next, verify_expires) <= 0)
+ 			return;
+ 
+ 		/*
+@@ -1574,22 +1643,30 @@ static void apple_soc_cpufreq_park_now(struct apple_cpu_priv *priv, u64 idle,
+ 		 * until the next wake (same window as the old hrtimer_active
+ 		 * check).
+ 		 */
+-		int ret = hrtimer_try_to_cancel(&priv->verify_timer);
+-
+-		if (ret < 0)
++		canceled = hrtimer_try_to_cancel(&priv->verify_timer);
++		if (canceled < 0)
+ 			return;
++		priv->verify_from_restore = false;
++
+ 		/*
+-		 * The calling CPU's recorded park_next may have been the timer
+-		 * just cancelled. Renew it to KTIME_MAX so a stale past expiry
+-		 * does not block later parks when another cluster CPU wakes and
+-		 * idles while this CPU stays asleep.
++		 * When verify_timer itself was this CPU's earliest timer,
++		 * cancelling it reprogrammed the local clockevent to the true
++		 * next timer. Refresh self_next and park_next so the
++		 * APPLE_PARK_MIN_IDLE_NS gate and later checks see the real
++		 * remaining idle duration.
+ 		 */
+-		if (ret > 0 && cpumask_test_cpu(self, &priv->park_cpus))
++		if (canceled > 0 && self_in_cluster &&
++		    ktime_compare(self_next, verify_expires) == 0) {
++			self_next = apple_soc_cpufreq_next_hrtimer();
+ 			WRITE_ONCE(*per_cpu_ptr(priv->park_next, self),
+-				   KTIME_MAX);
+-		priv->verify_from_restore = false;
++				   self_next);
++		}
+ 	}
+ 
++	next = min(self_next, other_next);
++	if (ktime_before(next, min_idle))
++		return;
++
+ 	WRITE_ONCE(priv->parked, true);
+ 	/* Either a CPU waking now sees the flag, or this sees it wake. */
+ 	smp_mb();
+@@ -1679,14 +1756,32 @@ static int apple_soc_cpufreq_unpark(struct apple_cpu_priv *priv, bool last)
+ 	WRITE_ONCE(priv->parked, false);
+ 	/*
+ 	 * Verify a written restore or report a refused park; skip the timer
+-	 * when the cluster already holds the target state after a clean park.
++	 * (and cancel any stale busy-park retry timer) when the cluster
++	 * already holds the target state after a clean park.
+ 	 */
+-	if ((restored || priv->park_unreported) &&
+-	    !hrtimer_is_queued(&priv->verify_timer))
+-		apple_soc_cpufreq_verify_later(priv);
++	if (restored || priv->park_unreported) {
++		if (!hrtimer_is_queued(&priv->verify_timer))
++			apple_soc_cpufreq_verify_later(priv);
++	} else if (hrtimer_is_queued(&priv->verify_timer)) {
++		hrtimer_try_to_cancel(&priv->verify_timer);
++	}
+ 	return 0;
+ }
+ 
++/* Restores @priv's cluster if it is still parked. */
++static void apple_soc_cpufreq_park_restore(struct apple_cpu_priv *priv)
++{
++	unsigned long flags;
++
++	if (!READ_ONCE(priv->parked))
++		return;
++
++	raw_spin_lock_irqsave(&priv->lock, flags);
++	if (priv->parked)
++		apple_soc_cpufreq_unpark(priv, false);
++	raw_spin_unlock_irqrestore(&priv->lock, flags);
++}
++
+ /* A CPU of @priv's cluster idles, see "Idle parking". */
+ static bool apple_soc_cpufreq_park_idle(struct apple_cpu_priv *priv,
+ 					unsigned int cpu, ktime_t next_wake,
+@@ -1695,8 +1790,10 @@ static bool apple_soc_cpufreq_park_idle(struct apple_cpu_priv *priv,
+ 	unsigned long flags;
+ 	u64 idle;
+ 
+-	if (latency_limit_ns < priv->policy->cpuinfo.transition_latency)
++	if (latency_limit_ns < priv->policy->cpuinfo.transition_latency) {
++		apple_soc_cpufreq_park_restore(priv);
+ 		return false;
++	}
+ 
+ 	WRITE_ONCE(*per_cpu_ptr(priv->park_next, cpu), next_wake);
+ 	/* Fully ordered, see apple_soc_cpufreq_park(). */
+@@ -1709,21 +1806,18 @@ static bool apple_soc_cpufreq_park_idle(struct apple_cpu_priv *priv,
+ 	return true;
+ }
+ 
+-/* A CPU that took part in parking @priv's cluster has woken. */
+-static void apple_soc_cpufreq_park_wake(struct apple_cpu_priv *priv)
++/*
++ * A CPU that took part in parking @priv's cluster has left WFI, with
++ * interrupts still disabled. Count it out so no concurrent CPU starts a new
++ * park, and return whether the cluster was parked so the caller can restore it
++ * if this wake exits the idle loop to run a task.
++ */
++static bool apple_soc_cpufreq_park_leave(struct apple_cpu_priv *priv)
+ {
+-	unsigned long flags;
+-
+ 	atomic64_add(APPLE_PARK_LEAVE, &priv->park_idle);
+-	/* Pairs with the barrier in apple_soc_cpufreq_park(). */
++	/* Pairs with the barrier in apple_soc_cpufreq_park_now(). */
+ 	smp_mb__after_atomic();
+-	if (!READ_ONCE(priv->parked))
+-		return;
+-
+-	raw_spin_lock_irqsave(&priv->lock, flags);
+-	if (priv->parked)
+-		apple_soc_cpufreq_unpark(priv, false);
+-	raw_spin_unlock_irqrestore(&priv->lock, flags);
++	return READ_ONCE(priv->parked);
+ }
+ 
+ static void *apple_soc_cpufreq_park_enter(unsigned int cpu, ktime_t next_wake,
+@@ -1739,14 +1833,24 @@ static void *apple_soc_cpufreq_park_enter(unsigned int cpu, ktime_t next_wake,
+ }
+ 
+ /* @cookie is the cluster that the enter hook returned. */
+-static void apple_soc_cpufreq_park_exit(void *cookie)
++static bool apple_soc_cpufreq_park_exit(void *cookie)
++{
++	return apple_soc_cpufreq_park_leave(cookie);
++}
++
++static void apple_soc_cpufreq_park_unpark(unsigned int cpu)
+ {
+-	apple_soc_cpufreq_park_wake(cookie);
++	/* Pairs with the release in apple_soc_cpufreq_park_publish(). */
++	struct apple_cpu_priv *priv = smp_load_acquire(per_cpu_ptr(&apple_park_priv, cpu));
++
++	if (priv)
++		apple_soc_cpufreq_park_restore(priv);
+ }
+ 
+ static const struct apple_cpuidle_park_ops apple_soc_cpufreq_park_ops = {
+ 	.enter = apple_soc_cpufreq_park_enter,
+ 	.exit = apple_soc_cpufreq_park_exit,
++	.unpark = apple_soc_cpufreq_park_unpark,
+ };
+ 
+ /* Sets the cluster up to park, at the slowest state of its frequency table. */
+@@ -1877,11 +1981,26 @@ static void apple_soc_cpufreq_park_register(void)
+ /* Removes the hooks; returns once no CPU is between them. */
+ static void apple_soc_cpufreq_park_unregister(void)
+ {
++	unsigned int cpu;
++
+ 	if (!apple_park_hooked)
+ 		return;
+ 	debugfs_remove(apple_park_debugfs);
++	apple_park_debugfs = NULL;
+ 	apple_cpuidle_clear_park_ops(&apple_soc_cpufreq_park_ops);
+ 	apple_park_hooked = false;
++
++	/*
++	 * Restore any cluster left parked while a CPU had a deferred unpark
++	 * pending when the hooks were cleared.
++	 */
++	guard(mutex)(&apple_park_lock);
++	for_each_possible_cpu(cpu) {
++		struct apple_cpu_priv *priv = per_cpu(apple_park_priv, cpu);
++
++		if (priv && cpu == cpumask_first(&priv->park_cpus))
++			apple_soc_cpufreq_park_restore(priv);
++	}
+ }
+ 
+ static int apple_soc_cpufreq_verify_policy(struct cpufreq_policy_data *data)
+diff --git a/drivers/cpuidle/cpuidle-apple.c b/drivers/cpuidle/cpuidle-apple.c
+index e83e00600547..176231581c60 100644
+--- a/drivers/cpuidle/cpuidle-apple.c
++++ b/drivers/cpuidle/cpuidle-apple.c
+@@ -8,11 +8,15 @@
+ #include <linux/init.h>
+ #include <linux/cpuidle.h>
+ #include <linux/cpu_pm.h>
++#include <linux/irqflags.h>
++#include <linux/jump_label.h>
+ #include <linux/mutex.h>
++#include <linux/percpu.h>
+ #include <linux/platform_device.h>
+ #include <linux/of.h>
+ #include <linux/smp.h>
+ #include <linux/soc/apple/cpuidle.h>
++#include <linux/tick.h>
+ #include <asm/cpuidle.h>
+ 
+ enum idle_state {
+@@ -80,13 +84,15 @@ static __cpuidle int apple_enter_wfi_rcu(struct cpuidle_device *dev,
+ 
+ /*
+  * Cluster parking hooks, see <linux/soc/apple/cpuidle.h>. They belong to the
+- * cpufreq driver, which may be a module. A CPU runs @enter, its WFI and @exit
+- * with interrupts off from start to end, so a CPU that takes an interrupt is
+- * outside the hooks, and reads anything stored before it was sent the next
+- * time it idles: apple_cpuidle_park_sync() waits for that.
++ * cpufreq driver, which may be a module. A CPU runs @enter, its WFI and @exit,
++ * as well as @unpark on idle-loop exit, with interrupts off, so a CPU that
++ * takes an interrupt is outside every hook and reads anything stored before
++ * the interrupt was sent: apple_cpuidle_park_sync() waits for that.
+  */
+ static const struct apple_cpuidle_park_ops *apple_park_ops;
+ static DEFINE_MUTEX(apple_park_lock);
++DEFINE_STATIC_KEY_FALSE(apple_cpuidle_park_active);
++static DEFINE_PER_CPU(bool, apple_park_pending);
+ 
+ /* WFI, calling the parking hooks around it. */
+ static __cpuidle int apple_enter_wfi_park(struct cpuidle_device *dev,
+@@ -98,22 +104,65 @@ static __cpuidle int apple_enter_wfi_park(struct cpuidle_device *dev,
+ 	instrumentation_begin();
+ 	/* Pairs with the release in apple_cpuidle_set_park_ops(). */
+ 	ops = smp_load_acquire(&apple_park_ops);
+-	if (ops)
+-		cookie = ops->enter(dev->cpu, READ_ONCE(dev->next_hrtimer),
+-				    cpuidle_governor_latency_req(dev->cpu));
++	if (ops) {
++		if (!dev->states_usage[STATE_PWRDOWN].disable) {
++			cookie = ops->enter(dev->cpu, READ_ONCE(dev->next_hrtimer),
++					    cpuidle_governor_latency_req(dev->cpu));
++		} else if (__this_cpu_read(apple_park_pending)) {
++			__this_cpu_write(apple_park_pending, false);
++			if (ops->unpark)
++				ops->unpark(dev->cpu);
++		}
++	}
++	if (cookie)
++		__this_cpu_write(apple_park_pending, false);
+ 	instrumentation_end();
+ 
+ 	apple_enter_wfi_rcu(dev, drv, index);
+ 
+ 	if (cookie) {
+ 		instrumentation_begin();
+-		ops->exit(cookie);
++		if (ops->exit(cookie))
++			__this_cpu_write(apple_park_pending, true);
+ 		instrumentation_end();
+ 	}
+ 
+ 	return index;
+ }
+ 
++/*
++ * Called from do_idle() once the idle loop exits for runnable work (after
++ * interrupts were enabled and the wake-up interrupt set need_resched()), or
++ * from handle_softirqs() when a softirq burst restarts for another pass.
++ * Runs with preemption (or interrupts) disabled and disables interrupts around
++ * @unpark so apple_cpuidle_park_sync() serialises policy/module teardown
++ * against it.
++ */
++void __apple_cpuidle_idle_exit(void)
++{
++	const struct apple_cpuidle_park_ops *ops;
++	unsigned long flags;
++
++	if (!__this_cpu_read(apple_park_pending))
++		return;
++
++	local_irq_save(flags);
++	__this_cpu_write(apple_park_pending, false);
++	/* Pairs with the release in apple_cpuidle_set_park_ops(). */
++	ops = smp_load_acquire(&apple_park_ops);
++	if (ops && ops->unpark)
++		ops->unpark(smp_processor_id());
++	local_irq_restore(flags);
++}
++
++#if IS_ENABLED(CONFIG_KUNIT)
++void apple_cpuidle_kunit_set_park_pending(bool pending)
++{
++	__this_cpu_write(apple_park_pending, pending);
++}
++EXPORT_SYMBOL_GPL(apple_cpuidle_kunit_set_park_pending);
++#endif
++
+ /**
+  * apple_cpuidle_set_park_ops - set the cluster parking hooks
+  * @ops: the hooks, see <linux/soc/apple/cpuidle.h>
+@@ -125,7 +174,8 @@ int apple_cpuidle_set_park_ops(const struct apple_cpuidle_park_ops *ops)
+ 	guard(mutex)(&apple_park_lock);
+ 	if (apple_park_ops)
+ 		return -EBUSY;
+-	/* Pairs with the acquire in apple_enter_wfi_park(). */
++	static_branch_enable(&apple_cpuidle_park_active);
++	/* Pairs with the acquire in apple_enter_wfi_park() and idle exit. */
+ 	smp_store_release(&apple_park_ops, ops);
+ 	return 0;
+ }
+@@ -140,10 +190,10 @@ static void apple_cpuidle_park_nop(void *info)
+  * @cpus: the CPUs to wait for
+  *
+  * Interrupts each online CPU of @cpus and returns once it has taken the
+- * interrupt. A CPU between the hooks takes it only once it has called @exit,
+- * and the next time it idles, its @enter reads what the caller stored before
+- * the call. A CPU in WFI wakes for it, so the wait is bounded. Offline CPUs
+- * are outside the hooks; the caller keeps them from coming online, or stores
++ * interrupt. A CPU inside @enter/@exit or @unpark takes it only once it has
++ * left the hook, and the next call reads what the caller stored before the
++ * sync. A CPU in WFI wakes for it, so the wait is bounded. Offline CPUs are
++ * outside the hooks; the caller keeps them from coming online, or stores
+  * before they do.
+  */
+ void apple_cpuidle_park_sync(const struct cpumask *cpus)
+@@ -152,21 +202,33 @@ void apple_cpuidle_park_sync(const struct cpumask *cpus)
+ }
+ EXPORT_SYMBOL_GPL(apple_cpuidle_park_sync);
+ 
++/**
++ * apple_cpuidle_next_hrtimer - return the local CPU's next timer expiry
++ *
++ * Called with interrupts disabled from the cluster parking enter hook after
++ * cancelling a local hrtimer so the hook can observe the reprogrammed
++ * clockevent expiry.
++ */
++ktime_t apple_cpuidle_next_hrtimer(void)
++{
++	return tick_nohz_get_next_hrtimer();
++}
++EXPORT_SYMBOL_GPL(apple_cpuidle_next_hrtimer);
++
+ /**
+  * apple_cpuidle_clear_park_ops - clear the cluster parking hooks
+  * @ops: the hooks given to apple_cpuidle_set_park_ops()
+  *
+- * Returns once no CPU is between the two hooks of @ops, and none calls them
+- * again.
++ * Returns once no CPU is inside any hook of @ops, and none calls them again.
+  */
+ void apple_cpuidle_clear_park_ops(const struct apple_cpuidle_park_ops *ops)
+ {
+-	scoped_guard(mutex, &apple_park_lock) {
+-		if (apple_park_ops != ops)
+-			return;
+-		WRITE_ONCE(apple_park_ops, NULL);
+-	}
++	guard(mutex)(&apple_park_lock);
++	if (apple_park_ops != ops)
++		return;
++	WRITE_ONCE(apple_park_ops, NULL);
+ 	apple_cpuidle_park_sync(cpu_possible_mask);
++	static_branch_disable(&apple_cpuidle_park_active);
+ }
+ EXPORT_SYMBOL_GPL(apple_cpuidle_clear_park_ops);
+ 
+@@ -260,18 +322,22 @@ static int apple_cpuidle_probe(struct platform_device *pdev)
+ 	 * the generic s2idle selector skips fallback index 0, otherwise
+ 	 * tick_freeze() and timekeeping suspension are never reached.
+ 	 *
+-	 * Index 1 calls the cluster parking hooks, which need RCU watching:
+-	 * it leaves RCU itself. Its numbers stay those of WFI, so the governors
+-	 * and the s2idle selector pick what they did, and its s2idle entry is
+-	 * plain WFI.
++	 * Both states call the cluster parking hooks (gated on state 1 being
++	 * enabled), which need RCU watching, so they leave RCU themselves.
++	 * Both keep WFI's 1 us exit latency and target residency so the
++	 * governors and s2idle selector keep their existing behaviour while a
++	 * single core picking state 0 does not block sibling cores from
++	 * parking the cluster; s2idle stays plain WFI.
+ 	 */
+ 	if (!of_machine_compatible_match(apple_cyc_ovrd_machines)) {
+-		struct cpuidle_state *state = &apple_idle_driver.states[STATE_PWRDOWN];
++		struct cpuidle_state *wfi = &apple_idle_driver.states[STATE_WFI];
++		struct cpuidle_state *park = &apple_idle_driver.states[STATE_PWRDOWN];
++
++		wfi->enter = apple_enter_wfi_park;
++		wfi->enter_s2idle = apple_enter_wfi_rcu;
++		wfi->flags = CPUIDLE_FLAG_RCU_IDLE;
+ 
+-		*state = apple_idle_driver.states[STATE_WFI];
+-		state->enter = apple_enter_wfi_park;
+-		state->enter_s2idle = apple_enter_wfi_rcu;
+-		state->flags = CPUIDLE_FLAG_RCU_IDLE;
++		*park = *wfi;
+ 	}
+ 
+ 	return cpuidle_register(&apple_idle_driver, NULL);
+diff --git a/drivers/hid/hid-appletb-kbd.c b/drivers/hid/hid-appletb-kbd.c
+index 460b43280e34..a2473dae060f 100644
+--- a/drivers/hid/hid-appletb-kbd.c
++++ b/drivers/hid/hid-appletb-kbd.c
+@@ -12,6 +12,8 @@
+ #include <linux/hid.h>
+ #include <linux/usb.h>
+ #include <linux/input.h>
++#include <linux/mutex.h>
++#include <linux/spinlock.h>
+ #include <linux/sysfs.h>
+ #include <linux/bitops.h>
+ #include <linux/module.h>
+@@ -70,8 +72,15 @@ struct appletb_kbd {
+ 	struct backlight_device *backlight_dev;
+ 	struct delayed_work inactivity_work;
+ 	struct work_struct restore_brightness_work;
++	struct work_struct mode_work;
++	struct mutex mode_mutex; /* serializes HID mode updates */
++	spinlock_t mode_lock; /* protects pending mode, Fn toggle, and suspend state */
+ 	bool has_dimmed;
+ 	bool has_turned_off;
++	bool fn_toggled;
++	bool mode_pending;
++	bool suspended;
++	u8 pending_mode;
+ 	u8 saved_mode;
+ 	u8 current_mode;
+ 	unsigned long last_fn_press;
+@@ -100,16 +109,20 @@ static int appletb_kbd_set_mode_active(struct appletb_kbd *kbd, u8 mode)
+ 	struct hid_device *hdev = report->device;
+ 	int ret;
+ 
++	mutex_lock(&kbd->mode_mutex);
+ 	ret = hid_set_field(kbd->mode_field, 0, mode);
+ 	if (ret) {
+ 		hid_err(hdev, "Failed to set mode field to %u (%pe)\n", mode, ERR_PTR(ret));
+-		return ret;
++		goto unlock;
+ 	}
+ 
+ 	hid_hw_request(hdev, report, HID_REQ_SET_REPORT);
+ 
+-	kbd->current_mode = mode;
+-	return 0;
++	WRITE_ONCE(kbd->current_mode, mode);
++unlock:
++	mutex_unlock(&kbd->mode_mutex);
++
++	return ret;
+ }
+ 
+ static int appletb_kbd_set_mode(struct appletb_kbd *kbd, u8 mode)
+@@ -130,12 +143,45 @@ static int appletb_kbd_set_mode(struct appletb_kbd *kbd, u8 mode)
+ 	return ret;
+ }
+ 
++static void appletb_kbd_mode_work(struct work_struct *work)
++{
++	struct appletb_kbd *kbd = container_of(work, struct appletb_kbd,
++					       mode_work);
++	unsigned long flags;
++	u8 mode;
++
++	for (;;) {
++		spin_lock_irqsave(&kbd->mode_lock, flags);
++		if (!kbd->mode_pending) {
++			spin_unlock_irqrestore(&kbd->mode_lock, flags);
++			return;
++		}
++		mode = kbd->pending_mode;
++		kbd->mode_pending = false;
++		spin_unlock_irqrestore(&kbd->mode_lock, flags);
++
++		appletb_kbd_set_mode(kbd, mode);
++	}
++}
++
++static u8 appletb_kbd_default_mode(struct device *dev)
++{
++	if (appletb_tb_def_mode < APPLETB_KBD_MODE_ESC ||
++	    appletb_tb_def_mode > APPLETB_KBD_MODE_MAX) {
++		dev_warn(dev, "Invalid default touchbar mode %d, using %u\n",
++			 appletb_tb_def_mode, APPLETB_KBD_MODE_SPCL);
++		return APPLETB_KBD_MODE_SPCL;
++	}
++
++	return appletb_tb_def_mode;
++}
++
+ static ssize_t mode_show(struct device *dev,
+ 			 struct device_attribute *attr, char *buf)
+ {
+ 	struct appletb_kbd *kbd = dev_get_drvdata(dev);
+ 
+-	return sysfs_emit(buf, "%d\n", kbd->current_mode);
++	return sysfs_emit(buf, "%d\n", READ_ONCE(kbd->current_mode));
+ }
+ 
+ static ssize_t mode_store(struct device *dev,
+@@ -143,6 +189,7 @@ static ssize_t mode_store(struct device *dev,
+ 			  const char *buf, size_t size)
+ {
+ 	struct appletb_kbd *kbd = dev_get_drvdata(dev);
++	unsigned long flags;
+ 	u8 mode;
+ 	int ret;
+ 
+@@ -153,6 +200,12 @@ static ssize_t mode_store(struct device *dev,
+ 	if (mode > APPLETB_KBD_MODE_MAX)
+ 		return -EINVAL;
+ 
++	spin_lock_irqsave(&kbd->mode_lock, flags);
++	kbd->fn_toggled = false;
++	kbd->mode_pending = false;
++	spin_unlock_irqrestore(&kbd->mode_lock, flags);
++	cancel_work_sync(&kbd->mode_work);
++
+ 	ret = appletb_kbd_set_mode(kbd, mode);
+ 
+ 	return ret < 0 ? ret : size;
+@@ -249,13 +302,13 @@ static int appletb_kbd_hid_event(struct hid_device *hdev, struct hid_field *fiel
+ 
+ 	translation = sparse_keymap_entry_from_scancode(input, usage->code);
+ 
+-	if (translation && kbd->current_mode == APPLETB_KBD_MODE_SPCL) {
++	if (translation && READ_ONCE(kbd->current_mode) == APPLETB_KBD_MODE_SPCL) {
+ 		input_event(input, usage->type, translation->keycode, value);
+ 
+ 		return 1;
+ 	}
+ 
+-	return kbd->current_mode == APPLETB_KBD_MODE_OFF;
++	return READ_ONCE(kbd->current_mode) == APPLETB_KBD_MODE_OFF;
+ }
+ 
+ static u8 appletb_switch_mode(u8 mode)
+@@ -271,16 +324,30 @@ static u8 appletb_switch_mode(u8 mode)
+ }
+ 
+ static void appletb_kbd_inp_event(struct input_handle *handle, unsigned int type,
+-			      unsigned int code, int value)
++				  unsigned int code, int value)
+ {
+ 	struct appletb_kbd *kbd = handle->private;
++	unsigned long flags;
++	bool queue = false;
+ 
+ 	reset_inactivity_timer(kbd);
+ 
+-	if (type == EV_KEY && code == KEY_FN &&
+-	    (kbd->current_mode == APPLETB_KBD_MODE_SPCL ||
+-	     kbd->current_mode == APPLETB_KBD_MODE_FN)) {
+-		if (value == 1) {
++	if (type != EV_KEY || code != KEY_FN)
++		return;
++
++	if (!appletb_tb_fn_toggle && appletb_tb_double_press_switch_time <= 0)
++		return;
++
++	spin_lock_irqsave(&kbd->mode_lock, flags);
++	if (kbd->suspended) {
++		spin_unlock_irqrestore(&kbd->mode_lock, flags);
++		return;
++	}
++	if (value == 1) {
++		u8 mode = kbd->mode_pending ? kbd->pending_mode :
++			  READ_ONCE(kbd->current_mode);
++
++		if (mode == APPLETB_KBD_MODE_SPCL || mode == APPLETB_KBD_MODE_FN) {
+ 			if (appletb_tb_double_press_switch_time > 0) {
+ 				unsigned long now = jiffies;
+ 
+@@ -288,28 +355,38 @@ static void appletb_kbd_inp_event(struct input_handle *handle, unsigned int type
+ 					msecs_to_jiffies(appletb_tb_double_press_switch_time))) {
+ 					appletb_tb_def_mode =
+ 						appletb_switch_mode(appletb_tb_def_mode);
+-
+-					appletb_kbd_set_mode(kbd, appletb_tb_def_mode);
+-
++					kbd->fn_toggled = false;
+ 					kbd->saved_mode = appletb_tb_def_mode;
++					kbd->pending_mode = appletb_tb_def_mode;
++					kbd->mode_pending = true;
+ 					kbd->last_fn_press = 0;
+-
+-					return;
++					queue = true;
++					goto out_unlock;
+ 				}
+ 
+ 				kbd->last_fn_press = now;
+ 			}
+ 			if (appletb_tb_fn_toggle) {
+-				kbd->saved_mode = kbd->current_mode;
+-
+-				appletb_kbd_set_mode(kbd, appletb_switch_mode(kbd->current_mode));
++				if (!kbd->fn_toggled) {
++					kbd->saved_mode = mode;
++					kbd->fn_toggled = true;
++				}
++				kbd->pending_mode = appletb_switch_mode(kbd->saved_mode);
++				kbd->mode_pending = true;
++				queue = true;
+ 			}
+-		} else if (value == 0) {
+-			if (appletb_tb_fn_toggle &&
+-			    kbd->saved_mode != kbd->current_mode)
+-				appletb_kbd_set_mode(kbd, kbd->saved_mode);
+ 		}
++	} else if (value == 0 && appletb_tb_fn_toggle && kbd->fn_toggled) {
++		kbd->fn_toggled = false;
++		kbd->pending_mode = kbd->saved_mode;
++		kbd->mode_pending = true;
++		queue = true;
+ 	}
++out_unlock:
++	spin_unlock_irqrestore(&kbd->mode_lock, flags);
++
++	if (queue)
++		queue_work(system_dfl_wq, &kbd->mode_work);
+ }
+ 
+ static int appletb_kbd_inp_connect(struct input_handler *handler,
+@@ -456,6 +533,9 @@ static int appletb_kbd_probe(struct hid_device *hdev, const struct hid_device_id
+ 		return -ENOMEM;
+ 
+ 	kbd->mode_field = mode_field;
++	mutex_init(&kbd->mode_mutex);
++	spin_lock_init(&kbd->mode_lock);
++	INIT_WORK(&kbd->mode_work, appletb_kbd_mode_work);
+ 	hid_set_drvdata(hdev, kbd);
+ 
+ 	ret = hid_hw_start(hdev, HID_CONNECT_HIDINPUT);
+@@ -488,22 +568,21 @@ static int appletb_kbd_probe(struct hid_device *hdev, const struct hid_device_id
+ 	kbd->inp_handler.match = appletb_kbd_match_internal_device;
+ 	kbd->inp_handler.private = kbd;
+ 
+-	ret = input_register_handler(&kbd->inp_handler);
++	ret = appletb_kbd_set_mode(kbd, appletb_kbd_default_mode(dev));
+ 	if (ret) {
+-		dev_err_probe(dev, ret, "Unable to register keyboard handler\n");
++		dev_err_probe(dev, ret, "Failed to set touchbar mode\n");
+ 		goto close_hw;
+ 	}
+ 
+-	ret = appletb_kbd_set_mode(kbd, appletb_tb_def_mode);
++	ret = input_register_handler(&kbd->inp_handler);
+ 	if (ret) {
+-		dev_err_probe(dev, ret, "Failed to set touchbar mode\n");
+-		goto unregister_handler;
++		dev_err_probe(dev, ret, "Unable to register keyboard handler\n");
++		appletb_kbd_set_mode(kbd, APPLETB_KBD_MODE_OFF);
++		goto close_hw;
+ 	}
+ 
+ 	return 0;
+ 
+-unregister_handler:
+-	input_unregister_handler(&kbd->inp_handler);
+ close_hw:
+ 	hid_hw_close(hdev);
+ stop_hw:
+@@ -520,9 +599,11 @@ static void appletb_kbd_remove(struct hid_device *hdev)
+ {
+ 	struct appletb_kbd *kbd = hid_get_drvdata(hdev);
+ 
++	input_unregister_handler(&kbd->inp_handler);
++	cancel_work_sync(&kbd->mode_work);
++
+ 	appletb_kbd_set_mode(kbd, APPLETB_KBD_MODE_OFF);
+ 
+-	input_unregister_handler(&kbd->inp_handler);
+ 	hid_hw_close(hdev);
+ 	hid_hw_stop(hdev);
+ 
+@@ -536,8 +617,34 @@ static void appletb_kbd_remove(struct hid_device *hdev)
+ static int appletb_kbd_suspend(struct hid_device *hdev, pm_message_t msg)
+ {
+ 	struct appletb_kbd *kbd = hid_get_drvdata(hdev);
++	unsigned long flags;
++
++	/*
++	 * During runtime suspend, do not synchronously wait for mode_work
++	 * (which may be blocked in hid_hw_power() waiting for this suspend)
++	 * and leave the backlight works enabled so a key press can restore
++	 * brightness after inactivity turn-off.
++	 */
++	if (!PMSG_IS_AUTO(msg)) {
++		spin_lock_irqsave(&kbd->mode_lock, flags);
++		kbd->suspended = true;
++		spin_unlock_irqrestore(&kbd->mode_lock, flags);
++
++		disable_work_sync(&kbd->mode_work);
++		if (kbd->backlight_dev) {
++			disable_delayed_work_sync(&kbd->inactivity_work);
++			disable_work_sync(&kbd->restore_brightness_work);
++		}
++	}
+ 
+-	kbd->saved_mode = kbd->current_mode;
++	spin_lock_irqsave(&kbd->mode_lock, flags);
++	if (!kbd->fn_toggled)
++		kbd->saved_mode = READ_ONCE(kbd->current_mode);
++	if (!PMSG_IS_AUTO(msg)) {
++		kbd->fn_toggled = false;
++		kbd->mode_pending = false;
++	}
++	spin_unlock_irqrestore(&kbd->mode_lock, flags);
+ 
+ 	/* This callback already runs as part of a USB PM transition. Taking a
+ 	 * nested runtime-PM reference would wait for that transition to complete
+@@ -549,8 +656,32 @@ static int appletb_kbd_suspend(struct hid_device *hdev, pm_message_t msg)
+ static int appletb_kbd_resume(struct hid_device *hdev)
+ {
+ 	struct appletb_kbd *kbd = hid_get_drvdata(hdev);
++	unsigned long flags;
++	bool was_suspended;
++	int ret;
++
++	ret = appletb_kbd_set_mode_active(kbd, kbd->saved_mode);
++
++	spin_lock_irqsave(&kbd->mode_lock, flags);
++	was_suspended = kbd->suspended;
++	spin_unlock_irqrestore(&kbd->mode_lock, flags);
+ 
+-	return appletb_kbd_set_mode_active(kbd, kbd->saved_mode);
++	if (was_suspended) {
++		enable_work(&kbd->mode_work);
++		spin_lock_irqsave(&kbd->mode_lock, flags);
++		kbd->suspended = false;
++		spin_unlock_irqrestore(&kbd->mode_lock, flags);
++
++		if (kbd->backlight_dev) {
++			enable_work(&kbd->restore_brightness_work);
++			enable_delayed_work(&kbd->inactivity_work);
++			if (appletb_tb_autodim)
++				mod_delayed_work(system_dfl_wq, &kbd->inactivity_work,
++						 secs_to_jiffies(appletb_tb_dim_timeout));
++		}
++	}
++
++	return ret;
+ }
+ 
+ static const struct hid_device_id appletb_kbd_hid_ids[] = {
+@@ -586,6 +717,10 @@ MODULE_LICENSE("GPL");
+ #if IS_REACHABLE(CONFIG_KUNIT) && !defined(MODULE)
+ #include <kunit/device.h>
+ #include <kunit/test.h>
++#include <linux/completion.h>
++#include <linux/irqflags.h>
++#include <linux/preempt.h>
++#include <linux/rcupdate.h>
+ 
+ static void appletb_kbd_test_match_internal_device(struct kunit *test)
+ {
+@@ -645,8 +780,19 @@ static const u8 appletb_kbd_test_rdesc[] = {
+ struct appletb_kbd_test_ll_ctx {
+ 	void *drvdata_at_start;
+ 	void *drvdata_at_open;
++	int open_ret;
+ 	int hid_event_ret;
++	bool inject_hid_event;
+ 	bool hid_event_called;
++	unsigned int power_calls;
++	unsigned int request_calls;
++	bool power_called_in_atomic;
++	bool power_called_under_mode_mutex;
++	bool runtime_suspended;
++	bool resume_called_from_power;
++	bool handler_unregistered_at_off;
++	u32 last_mode;
++	struct completion mode_done;
+ };
+ 
+ static struct appletb_kbd_test_ll_ctx *appletb_kbd_test_ll;
+@@ -678,7 +824,8 @@ static int appletb_kbd_test_ll_open(struct hid_device *hdev)
+ 	};
+ 
+ 	appletb_kbd_test_ll->drvdata_at_open = hid_get_drvdata(hdev);
+-	if (appletb_kbd_test_ll->drvdata_at_open) {
++	if (appletb_kbd_test_ll->inject_hid_event &&
++	    appletb_kbd_test_ll->drvdata_at_open) {
+ 		report = list_first_entry(&hdev->report_enum[HID_INPUT_REPORT].report_list,
+ 					  struct hid_report, list);
+ 		field = report->field[0];
+@@ -687,20 +834,61 @@ static int appletb_kbd_test_ll_open(struct hid_device *hdev)
+ 		appletb_kbd_test_ll->hid_event_called = true;
+ 	}
+ 
+-	/* Abort probe cleanly after open so global input handlers stay untouched. */
+-	return -EIO;
++	return appletb_kbd_test_ll->open_ret;
+ }
+ 
+ static void appletb_kbd_test_ll_close(struct hid_device *hdev)
+ {
+ }
+ 
++static int appletb_kbd_test_ll_power(struct hid_device *hdev, int level)
++{
++	struct appletb_kbd *kbd = hid_get_drvdata(hdev);
++
++	appletb_kbd_test_ll->power_calls++;
++	if (irqs_disabled())
++		appletb_kbd_test_ll->power_called_in_atomic = true;
++	if (kbd && mutex_is_locked(&kbd->mode_mutex))
++		appletb_kbd_test_ll->power_called_under_mode_mutex = true;
++	if (level == PM_HINT_FULLON && appletb_kbd_test_ll->runtime_suspended) {
++		/*
++		 * Mirror usbhid_power() -> usb_autopm_get_interface(), which
++		 * synchronously invokes hid_resume() -> appletb_kbd_resume()
++		 * in the calling task when the USB device is runtime-suspended.
++		 */
++		appletb_kbd_test_ll->runtime_suspended = false;
++		appletb_kbd_test_ll->resume_called_from_power = true;
++		appletb_kbd_resume(hdev);
++	}
++	if (level == PM_HINT_NORMAL)
++		complete(&appletb_kbd_test_ll->mode_done);
++	return 0;
++}
++
++static void appletb_kbd_test_ll_request(struct hid_device *hdev,
++					struct hid_report *report, int reqtype)
++{
++	struct appletb_kbd *kbd = hid_get_drvdata(hdev);
++
++	if (reqtype == HID_REQ_SET_REPORT && report->maxfield > 0) {
++		u32 mode = report->field[0]->value[0];
++
++		appletb_kbd_test_ll->request_calls++;
++		appletb_kbd_test_ll->last_mode = mode;
++		if (mode == APPLETB_KBD_MODE_OFF && kbd)
++			appletb_kbd_test_ll->handler_unregistered_at_off =
++				list_empty(&kbd->inp_handler.node);
++	}
++}
++
+ static const struct hid_ll_driver appletb_kbd_test_ll_driver = {
+ 	.parse = appletb_kbd_test_ll_parse,
+ 	.start = appletb_kbd_test_ll_start,
+ 	.stop = appletb_kbd_test_ll_stop,
+ 	.open = appletb_kbd_test_ll_open,
+ 	.close = appletb_kbd_test_ll_close,
++	.power = appletb_kbd_test_ll_power,
++	.request = appletb_kbd_test_ll_request,
+ };
+ 
+ static void appletb_kbd_test_hdev_cleanup(void *data)
+@@ -713,14 +901,14 @@ static void appletb_kbd_test_hdev_cleanup(void *data)
+ 	hid_destroy_device(hdev);
+ }
+ 
+-static void appletb_kbd_test_probe_sets_drvdata_before_open(struct kunit *test)
++static struct hid_device *appletb_kbd_test_alloc_hdev(struct kunit *test,
++						      const char *name)
+ {
+-	struct appletb_kbd_test_ll_ctx ll_ctx = {};
+ 	struct device *parent;
+ 	struct hid_device *hdev;
+ 	int ret;
+ 
+-	parent = kunit_device_register(test, "appletb-kbd-parent");
++	parent = kunit_device_register(test, name);
+ 	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, parent);
+ 
+ 	hdev = hid_allocate_device();
+@@ -728,13 +916,13 @@ static void appletb_kbd_test_probe_sets_drvdata_before_open(struct kunit *test)
+ 
+ 	hdev->dev.parent = parent;
+ 	hdev->dev.bus = NULL;
+-	dev_set_name(&hdev->dev, "appletb-kbd-test");
++	dev_set_name(&hdev->dev, "%s-hid", name);
+ 	hdev->ll_driver = &appletb_kbd_test_ll_driver;
+ 	hdev->driver = &appletb_kbd_hid_driver;
+ 	hdev->bus = BUS_USB;
+ 	hdev->vendor = USB_VENDOR_ID_APPLE;
+ 	hdev->product = USB_DEVICE_ID_APPLE_TOUCHBAR_DISPLAY;
+-	strscpy(hdev->name, "appletb-kbd-test", sizeof(hdev->name));
++	strscpy(hdev->name, name, sizeof(hdev->name));
+ 
+ 	ret = device_add(&hdev->dev);
+ 	if (ret) {
+@@ -750,6 +938,21 @@ static void appletb_kbd_test_probe_sets_drvdata_before_open(struct kunit *test)
+ 	hdev->bpf_rdesc = hdev->dev_rdesc;
+ 	hdev->bpf_rsize = hdev->dev_rsize;
+ 
++	return hdev;
++}
++
++static void appletb_kbd_test_probe_sets_drvdata_before_open(struct kunit *test)
++{
++	struct appletb_kbd_test_ll_ctx ll_ctx = {
++		.open_ret = -EIO,
++		.inject_hid_event = true,
++	};
++	struct hid_device *hdev;
++	int ret;
++
++	hdev = appletb_kbd_test_alloc_hdev(test, "appletb-kbd-parent");
++	init_completion(&ll_ctx.mode_done);
++
+ 	appletb_kbd_test_ll = &ll_ctx;
+ 	ret = appletb_kbd_probe(hdev, &appletb_kbd_hid_ids[0]);
+ 	KUNIT_EXPECT_EQ(test, ret, -EIO);
+@@ -759,9 +962,241 @@ static void appletb_kbd_test_probe_sets_drvdata_before_open(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, ll_ctx.hid_event_ret, 0);
+ }
+ 
++static void appletb_kbd_test_inp_event_no_sleep_in_atomic(struct kunit *test)
++{
++	struct appletb_kbd_test_ll_ctx ll_ctx = {};
++	struct hid_device *hdev;
++	struct appletb_kbd *kbd;
++	spinlock_t event_lock; /* simulates input_dev->event_lock */
++	unsigned long flags;
++	u8 cur_mode;
++	int ret;
++
++	hdev = appletb_kbd_test_alloc_hdev(test, "appletb-kbd-atomic");
++	init_completion(&ll_ctx.mode_done);
++	spin_lock_init(&event_lock);
++
++	appletb_kbd_test_ll = &ll_ctx;
++	ret = appletb_kbd_probe(hdev, &appletb_kbd_hid_ids[0]);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++
++	kbd = hid_get_drvdata(hdev);
++	KUNIT_ASSERT_NOT_NULL(test, kbd);
++	kbd->kbd_handle.private = kbd;
++
++	ll_ctx.power_calls = 0;
++	ll_ctx.power_called_in_atomic = false;
++	ll_ctx.request_calls = 0;
++	reinit_completion(&ll_ctx.mode_done);
++
++	/* Mirror input_pass_values(): event_lock + RCU read lock (atomic). */
++	spin_lock_irqsave(&event_lock, flags);
++	rcu_read_lock();
++	appletb_kbd_inp_event(&kbd->kbd_handle, EV_KEY, KEY_FN, 1);
++	rcu_read_unlock();
++	spin_unlock_irqrestore(&event_lock, flags);
++
++	KUNIT_ASSERT_NE(test,
++			wait_for_completion_timeout(&ll_ctx.mode_done,
++						    msecs_to_jiffies(1000)),
++			0UL);
++	cur_mode = READ_ONCE(kbd->current_mode);
++	KUNIT_EXPECT_FALSE(test, ll_ctx.power_called_in_atomic);
++	KUNIT_EXPECT_GT(test, ll_ctx.power_calls, 0U);
++	KUNIT_EXPECT_EQ(test, ll_ctx.last_mode, (u32)APPLETB_KBD_MODE_FN);
++	KUNIT_EXPECT_EQ(test, cur_mode, (u8)APPLETB_KBD_MODE_FN);
++
++	reinit_completion(&ll_ctx.mode_done);
++	spin_lock_irqsave(&event_lock, flags);
++	rcu_read_lock();
++	appletb_kbd_inp_event(&kbd->kbd_handle, EV_KEY, KEY_FN, 0);
++	rcu_read_unlock();
++	spin_unlock_irqrestore(&event_lock, flags);
++
++	KUNIT_ASSERT_NE(test,
++			wait_for_completion_timeout(&ll_ctx.mode_done,
++						    msecs_to_jiffies(1000)),
++			0UL);
++	cur_mode = READ_ONCE(kbd->current_mode);
++	KUNIT_EXPECT_FALSE(test, ll_ctx.power_called_in_atomic);
++	KUNIT_EXPECT_EQ(test, ll_ctx.last_mode, (u32)APPLETB_KBD_MODE_SPCL);
++	KUNIT_EXPECT_EQ(test, cur_mode, (u8)APPLETB_KBD_MODE_SPCL);
++
++	appletb_kbd_remove(hdev);
++	KUNIT_EXPECT_TRUE(test, ll_ctx.handler_unregistered_at_off);
++}
++
++static void appletb_kbd_test_probe_clamps_invalid_def_mode(struct kunit *test)
++{
++	struct appletb_kbd_test_ll_ctx ll_ctx = {};
++	int orig_mode = appletb_tb_def_mode;
++	struct hid_device *hdev;
++	struct appletb_kbd *kbd;
++	u8 cur_mode;
++	int ret;
++
++	hdev = appletb_kbd_test_alloc_hdev(test, "appletb-kbd-defmode");
++	init_completion(&ll_ctx.mode_done);
++	appletb_kbd_test_ll = &ll_ctx;
++
++	appletb_tb_def_mode = -1;
++	ret = appletb_kbd_probe(hdev, &appletb_kbd_hid_ids[0]);
++	appletb_tb_def_mode = orig_mode;
++
++	KUNIT_ASSERT_EQ(test, ret, 0);
++	kbd = hid_get_drvdata(hdev);
++	KUNIT_ASSERT_NOT_NULL(test, kbd);
++	cur_mode = READ_ONCE(kbd->current_mode);
++	KUNIT_EXPECT_EQ(test, cur_mode, (u8)APPLETB_KBD_MODE_SPCL);
++	KUNIT_EXPECT_EQ(test, ll_ctx.last_mode, (u32)APPLETB_KBD_MODE_SPCL);
++
++	appletb_kbd_remove(hdev);
++}
++
++struct appletb_kbd_test_bl_ctx {
++	int last_brightness;
++	struct completion restored;
++};
++
++static int appletb_kbd_test_bl_update_status(struct backlight_device *bd)
++{
++	struct appletb_kbd_test_bl_ctx *ctx = bl_get_data(bd);
++
++	ctx->last_brightness = bd->props.brightness;
++	if (bd->props.brightness == 2)
++		complete(&ctx->restored);
++	return 0;
++}
++
++static const struct backlight_ops appletb_kbd_test_bl_ops = {
++	.update_status = appletb_kbd_test_bl_update_status,
++};
++
++static void appletb_kbd_test_bl_cleanup(void *data)
++{
++	backlight_device_unregister(data);
++}
++
++static void appletb_kbd_test_mode_store_while_runtime_suspended(struct kunit *test)
++{
++	struct appletb_kbd_test_ll_ctx ll_ctx = {};
++	struct hid_device *hdev;
++	struct appletb_kbd *kbd;
++	ssize_t written;
++	u8 cur_mode;
++	int ret;
++
++	hdev = appletb_kbd_test_alloc_hdev(test, "appletb-kbd-rpm");
++	init_completion(&ll_ctx.mode_done);
++	appletb_kbd_test_ll = &ll_ctx;
++
++	ret = appletb_kbd_probe(hdev, &appletb_kbd_hid_ids[0]);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++
++	kbd = hid_get_drvdata(hdev);
++	KUNIT_ASSERT_NOT_NULL(test, kbd);
++	kbd->kbd_handle.private = kbd;
++
++	/* Enter runtime suspend, then write sysfs mode (triggers synchronous resume). */
++	ret = appletb_kbd_suspend(hdev, PMSG_AUTO_SUSPEND);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++	ll_ctx.runtime_suspended = true;
++	ll_ctx.resume_called_from_power = false;
++	ll_ctx.power_called_under_mode_mutex = false;
++
++	written = mode_store(&hdev->dev, &dev_attr_mode, "1\n", 2);
++	KUNIT_EXPECT_EQ(test, written, (ssize_t)2);
++	KUNIT_EXPECT_TRUE(test, ll_ctx.resume_called_from_power);
++	KUNIT_EXPECT_FALSE(test, ll_ctx.power_called_under_mode_mutex);
++	cur_mode = READ_ONCE(kbd->current_mode);
++	KUNIT_EXPECT_EQ(test, cur_mode, (u8)APPLETB_KBD_MODE_FN);
++	KUNIT_EXPECT_EQ(test, ll_ctx.last_mode, (u32)APPLETB_KBD_MODE_FN);
++
++	/* Verify system sleep disables and re-enables mode_work cleanly. */
++	ret = appletb_kbd_suspend(hdev, PMSG_SUSPEND);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++	ret = appletb_kbd_resume(hdev);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++	cur_mode = READ_ONCE(kbd->current_mode);
++	KUNIT_EXPECT_EQ(test, cur_mode, (u8)APPLETB_KBD_MODE_FN);
++
++	reinit_completion(&ll_ctx.mode_done);
++	appletb_kbd_inp_event(&kbd->kbd_handle, EV_KEY, KEY_FN, 1);
++	KUNIT_ASSERT_NE(test,
++			wait_for_completion_timeout(&ll_ctx.mode_done,
++						    msecs_to_jiffies(1000)),
++			0UL);
++	cur_mode = READ_ONCE(kbd->current_mode);
++	KUNIT_EXPECT_EQ(test, cur_mode, (u8)APPLETB_KBD_MODE_SPCL);
++
++	appletb_kbd_remove(hdev);
++}
++
++static void appletb_kbd_test_runtime_suspend_preserves_brightness_restore(struct kunit *test)
++{
++	struct appletb_kbd_test_ll_ctx ll_ctx = {};
++	struct appletb_kbd_test_bl_ctx bl_ctx = {};
++	struct backlight_properties bl_props = {
++		.type = BACKLIGHT_RAW,
++		.max_brightness = 2,
++		.brightness = 2,
++	};
++	struct backlight_device *bl;
++	struct hid_device *hdev;
++	struct appletb_kbd *kbd;
++	int ret;
++
++	hdev = appletb_kbd_test_alloc_hdev(test, "appletb-kbd-bl-rpm");
++	init_completion(&ll_ctx.mode_done);
++	init_completion(&bl_ctx.restored);
++	appletb_kbd_test_ll = &ll_ctx;
++
++	bl = backlight_device_register("appletb_backlight", &hdev->dev,
++				       &bl_ctx, &appletb_kbd_test_bl_ops,
++				       &bl_props);
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, bl);
++	KUNIT_ASSERT_EQ(test, kunit_add_action_or_reset(test,
++							appletb_kbd_test_bl_cleanup,
++							bl), 0);
++
++	ret = appletb_kbd_probe(hdev, &appletb_kbd_hid_ids[0]);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++
++	kbd = hid_get_drvdata(hdev);
++	KUNIT_ASSERT_NOT_NULL(test, kbd);
++	KUNIT_ASSERT_NOT_NULL(test, kbd->backlight_dev);
++	kbd->kbd_handle.private = kbd;
++
++	/* Simulate inactivity turning off the Touch Bar, then runtime suspend. */
++	kbd->has_dimmed = true;
++	kbd->has_turned_off = true;
++	bl->props.brightness = 0;
++	bl_ctx.last_brightness = 0;
++	reinit_completion(&bl_ctx.restored);
++
++	ret = appletb_kbd_suspend(hdev, PMSG_AUTO_SUSPEND);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++
++	/* A key press while runtime-suspended must still restore brightness. */
++	appletb_kbd_inp_event(&kbd->kbd_handle, EV_KEY, KEY_A, 1);
++	KUNIT_ASSERT_NE(test,
++			wait_for_completion_timeout(&bl_ctx.restored,
++						    msecs_to_jiffies(1000)),
++			0UL);
++	KUNIT_EXPECT_EQ(test, bl_ctx.last_brightness, 2);
++
++	ret = appletb_kbd_resume(hdev);
++	KUNIT_ASSERT_EQ(test, ret, 0);
++	appletb_kbd_remove(hdev);
++}
++
+ static struct kunit_case appletb_kbd_test_cases[] = {
+ 	KUNIT_CASE(appletb_kbd_test_match_internal_device),
+ 	KUNIT_CASE(appletb_kbd_test_probe_sets_drvdata_before_open),
++	KUNIT_CASE(appletb_kbd_test_inp_event_no_sleep_in_atomic),
++	KUNIT_CASE(appletb_kbd_test_probe_clamps_invalid_def_mode),
++	KUNIT_CASE(appletb_kbd_test_mode_store_while_runtime_suspended),
++	KUNIT_CASE(appletb_kbd_test_runtime_suspend_preserves_brightness_restore),
+ 	{}
+ };
+ 
+diff --git a/drivers/hwmon/macsmc-hwmon.c b/drivers/hwmon/macsmc-hwmon.c
+index 7098b7538dcd..364a6476f56e 100644
+--- a/drivers/hwmon/macsmc-hwmon.c
++++ b/drivers/hwmon/macsmc-hwmon.c
+@@ -37,6 +37,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm.h>
+ #include <linux/seq_file.h>
++#include <linux/spinlock.h>
+ #include <linux/soc/apple/clpc.h>
+ #include <linux/soc/apple/cpufreq-thermal.h>
+ #include <linux/soc/apple/pmp-telemetry.h>
+@@ -107,6 +108,10 @@ struct macsmc_hwmon_sensor {
+ 	/* Readings below no_data_below are powered-down placeholders, not temperatures. */
+ 	bool has_no_data_below;
+ 	s32 no_data_below;
++	/* Short per-sensor temperature TTL cache (protected by hwmon->cache_lock). */
++	unsigned long cache_jiffies;
++	long cache_val;
++	bool cache_valid;
+ };
+ 
+ /* The binding limits apple,soc-die-keys to 32 entries. */
+@@ -179,6 +184,7 @@ struct macsmc_hwmon_sensors {
+ #define MACSMC_DIE_MIN_MC		-40000
+ #define MACSMC_DIE_MAX_MC		150000
+ #define MACSMC_DIE_CACHE_MS		200
++#define MACSMC_HWMON_CACHE_TTL		msecs_to_jiffies(300)
+ 
+ struct macsmc_hwmon_fans {
+ 	struct hwmon_channel_info channel_info;
+@@ -236,6 +242,9 @@ struct macsmc_hwmon {
+ 	struct macsmc_hwmon_fans fan;
+ 	struct macsmc_hwmon_sensor pressure;
+ 	bool register_thermal_zones;
++	/* Protects per-sensor temperature TTL cache fields and cache_gen. */
++	spinlock_t cache_lock;
++	unsigned int cache_gen;
+ 	/* Serialises SoC die sampling, its TTL cache, and die_seen/die_warned state. */
+ 	struct mutex die_lock;
+ 	/* Cached hottest SoC die temperature (mC) and timestamp (MACSMC_DIE_CACHE_MS). */
+@@ -476,6 +485,74 @@ static int macsmc_hwmon_read_key(struct apple_smc *smc,
+ 	return 0;
+ }
+ 
++static void macsmc_hwmon_invalidate_cache(struct macsmc_hwmon *hwmon)
++{
++	u32 i;
++
++	guard(spinlock)(&hwmon->cache_lock);
++
++	hwmon->cache_gen++;
++	for (i = 0; i < hwmon->temp.count; i++)
++		hwmon->temp.sensors[i].cache_valid = false;
++}
++
++/*
++ * Serve repeated reads of a temperature sensor within MACSMC_HWMON_CACHE_TTL
++ * from a per-sensor cache so OF thermal zones, die_hottest, die-group channels,
++ * and userspace hwmon readers share fresh SMC samples. Voltage, current, and
++ * power channels stay uncached so power tools always observe live SMC rails.
++ *
++ * Stamp entries with the pre-read timestamp and guard stores with cache_gen so
++ * older concurrent reads cannot overwrite newer samples and in-flight reads
++ * across resume cannot repopulate invalidated entries. Errors are never cached
++ * and only clear entries no newer than the failed read.
++ */
++static int macsmc_hwmon_read_temp_cached(struct macsmc_hwmon *hwmon,
++					 struct macsmc_hwmon_sensor *sensor,
++					 long *val,
++					 unsigned long *sample_jiffies)
++{
++	unsigned long now = jiffies;
++	unsigned int gen;
++	long value;
++	int ret;
++
++	scoped_guard(spinlock, &hwmon->cache_lock) {
++		gen = hwmon->cache_gen;
++		if (sensor->cache_valid &&
++		    time_before(now, sensor->cache_jiffies + MACSMC_HWMON_CACHE_TTL)) {
++			*val = sensor->cache_val;
++			if (sample_jiffies)
++				*sample_jiffies = sensor->cache_jiffies;
++			return 0;
++		}
++	}
++
++	ret = macsmc_hwmon_read_key(hwmon->smc, sensor, 1000, &value);
++	if (ret) {
++		scoped_guard(spinlock, &hwmon->cache_lock) {
++			if (hwmon->cache_gen == gen && sensor->cache_valid &&
++			    time_before_eq(sensor->cache_jiffies, now))
++				sensor->cache_valid = false;
++		}
++		return ret;
++	}
++
++	scoped_guard(spinlock, &hwmon->cache_lock) {
++		if (hwmon->cache_gen == gen &&
++		    (!sensor->cache_valid || time_after(now, sensor->cache_jiffies))) {
++			sensor->cache_val = value;
++			sensor->cache_jiffies = now;
++			sensor->cache_valid = true;
++		}
++	}
++
++	*val = value;
++	if (sample_jiffies)
++		*sample_jiffies = now;
++	return 0;
++}
++
+ static int macsmc_hwmon_write_f32(struct apple_smc *smc, smc_key key, long value)
+ {
+ 	u64 val;
+@@ -1732,7 +1809,7 @@ static void macsmc_hwmon_fans_restore_action(void *data)
+  * A partial maximum can hide the hottest member. Require every sample,
+  * including on the first read, without changing the thermal zone's history.
+  */
+-static int macsmc_hwmon_read_group(struct apple_smc *smc,
++static int macsmc_hwmon_read_group(struct macsmc_hwmon *hwmon,
+ 				   const struct macsmc_hwmon_die_group *group, long *val)
+ {
+ 	long hottest = LONG_MIN;
+@@ -1743,7 +1820,7 @@ static int macsmc_hwmon_read_group(struct apple_smc *smc,
+ 		long value;
+ 		int ret;
+ 
+-		ret = macsmc_hwmon_read_key(smc, sensor, 1000, &value);
++		ret = macsmc_hwmon_read_temp_cached(hwmon, sensor, &value, NULL);
+ 		if (ret)
+ 			return ret;
+ 		if (sensor->has_no_data_below && value < sensor->no_data_below)
+@@ -1771,7 +1848,7 @@ static int macsmc_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
+ 			channel -= hwmon->temp.count;
+ 			if (channel >= hwmon->group_count || attr != hwmon_temp_input)
+ 				return -EOPNOTSUPP;
+-			return macsmc_hwmon_read_group(hwmon->smc, &hwmon->groups[channel], val);
++			return macsmc_hwmon_read_group(hwmon, &hwmon->groups[channel], val);
+ 		}
+ 		sensor = &hwmon->temp.sensors[channel];
+ 
+@@ -1785,7 +1862,7 @@ static int macsmc_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
+ 			*val = macsmc_hwmon_guard_release(hwmon);
+ 			return 0;
+ 		}
+-		ret = macsmc_hwmon_read_key(hwmon->smc, sensor, 1000, val);
++		ret = macsmc_hwmon_read_temp_cached(hwmon, sensor, val, NULL);
+ 		/* A powered-down sensor's placeholder is not a temperature. */
+ 		if (!ret && sensor->has_no_data_below && *val < sensor->no_data_below)
+ 			ret = -ENODATA;
+@@ -2555,6 +2632,7 @@ static int macsmc_hwmon_die_hottest(struct macsmc_hwmon *hwmon, int *temp)
+ {
+ 	bool found = false;
+ 	long hottest = 0, value;
++	unsigned long oldest_jiffies = 0, sample_jiffies;
+ 	int first_err = 0;
+ 	u32 i;
+ 	int ret;
+@@ -2574,7 +2652,8 @@ static int macsmc_hwmon_die_hottest(struct macsmc_hwmon *hwmon, int *temp)
+ 
+ 		if (!sensor->die)
+ 			continue;
+-		ret = macsmc_hwmon_read_key(hwmon->smc, sensor, 1000, &value);
++		ret = macsmc_hwmon_read_temp_cached(hwmon, sensor, &value,
++						    &sample_jiffies);
+ 		if (!ret) {
+ 			/* A powered-down sensor (a GPU key while the GPU is off) has no say. */
+ 			if (sensor->has_no_data_below && value < sensor->no_data_below)
+@@ -2601,13 +2680,15 @@ static int macsmc_hwmon_die_hottest(struct macsmc_hwmon *hwmon, int *temp)
+ 		sensor->die_seen = true;
+ 		if (!found || value > hottest)
+ 			hottest = value;
++		if (!found || time_before(sample_jiffies, oldest_jiffies))
++			oldest_jiffies = sample_jiffies;
+ 		found = true;
+ 	}
+ 	if (!found)
+ 		return first_err ?: -ENODATA;
+ 
+ 	hwmon->die_cache_temp = hottest;
+-	hwmon->die_cache_jiffies = jiffies;
++	hwmon->die_cache_jiffies = oldest_jiffies;
+ 	hwmon->die_cache_valid = true;
+ 	*temp = hottest;
+ 	return 0;
+@@ -3615,6 +3696,7 @@ static int macsmc_hwmon_probe(struct platform_device *pdev)
+ 	ret = devm_mutex_init(&pdev->dev, &hwmon->die_lock);
+ 	if (ret)
+ 		return ret;
++	spin_lock_init(&hwmon->cache_lock);
+ 
+ 	ret = macsmc_hwmon_populate_sensors(hwmon, hwmon->dev->of_node);
+ 	if (ret) {
+@@ -3759,6 +3841,7 @@ static int macsmc_hwmon_resume(struct device *dev)
+ 
+ 	scoped_guard(mutex, &hwmon->die_lock)
+ 		hwmon->die_cache_valid = false;
++	macsmc_hwmon_invalidate_cache(hwmon);
+ 
+ 	guard(mutex)(&hwmon->fan.lock);
+ 	hwmon->fan.stopped = false;
+diff --git a/drivers/net/thunderbolt/main.c b/drivers/net/thunderbolt/main.c
+index 04a2b6331971..02b1487ea840 100644
+--- a/drivers/net/thunderbolt/main.c
++++ b/drivers/net/thunderbolt/main.c
+@@ -18,6 +18,7 @@
+ #include <linux/if_vlan.h>
+ #include <linux/jhash.h>
+ #include <linux/module.h>
++#include <linux/overflow.h>
+ #include <linux/etherdevice.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/sched.h>
+@@ -1138,6 +1139,12 @@ static int tbnet_poll(struct napi_struct *napi, int budget)
+ 		rx_packets++;
+ 
+ 		if (last) {
++			if (unlikely(!pskb_may_pull(skb, ETH_HLEN))) {
++				dev_kfree_skb_any(skb);
++				net->skb = NULL;
++				net->stats.rx_length_errors++;
++				continue;
++			}
+ 			/* Before eth_type_trans() pulls the Ethernet header. */
+ 			net->stats.rx_packets++;
+ 			net->stats.rx_bytes += skb->len;
+@@ -1283,38 +1290,121 @@ static int tbnet_stop(struct net_device *dev)
+ 	return 0;
+ }
+ 
+-static bool tbnet_xmit_csum_and_map(struct tbnet *net, struct sk_buff *skb,
+-	struct tbnet_frame **frames, u32 frame_count)
++static int tbnet_prepare_non_gso_csum(struct sk_buff *skb)
++{
++	int csum_start;
++	unsigned int csum_end;
++
++	if (skb->ip_summed != CHECKSUM_PARTIAL || skb_is_gso(skb))
++		return 0;
++
++	csum_start = skb_checksum_start_offset(skb);
++	if (csum_start < 0 ||
++	    check_add_overflow((unsigned int)csum_start,
++			       (unsigned int)skb->csum_offset + sizeof(__sum16),
++			       &csum_end) ||
++	    csum_end > skb->len)
++		return -EINVAL;
++
++	/*
++	 * Normal packets fit their checksum field inside frame 0, so
++	 * tbnet_xmit_csum_frames() checksums the copied frames directly
++	 * without linearizing shared zero-copy pages. Only fall back to
++	 * skb_checksum_help() when headers exceed frame 0 (e.g. >4 KiB
++	 * of IPv6 extension headers).
++	 */
++	if (csum_end <= TBNET_MAX_PAYLOAD_SIZE)
++		return 0;
++
++	if (!pskb_may_pull(skb, csum_end))
++		return -EINVAL;
++
++	return skb_checksum_help(skb);
++}
++
++static bool tbnet_xmit_csum_frames(struct sk_buff *skb,
++				   struct tbnet_frame **frames,
++				   u32 frame_count)
+ {
+ 	struct thunderbolt_ip_frame_header *hdr = page_address(frames[0]->page);
+-	struct device *dma_dev = tb_ring_dma_device(net->tx_ring.ring);
+-	unsigned int i, len, offset = skb_transport_offset(skb);
+-	/* Remove payload length from checksum */
+-	u32 paylen = skb->len - skb_transport_offset(skb);
+-	__wsum wsum = (__force __wsum)htonl(paylen);
++	unsigned int frame0_size = le32_to_cpu(hdr->frame_size);
++	unsigned int headlen = skb_headlen(skb);
++	unsigned int limit = min(frame0_size, headlen);
++	unsigned int i, len, offset, net_off, trans_off, tucso_off;
++	unsigned int pos = 0;
++	int net_off_i, trans_off_i;
+ 	__be16 protocol = skb->protocol;
+-	void *data = skb->data;
++	bool is_udp = false;
+ 	void *dest = hdr + 1;
+ 	__sum16 *tucso;
++	__wsum wsum;
++	u32 paylen;
++
++	if (!frame_count || frame0_size > TBNET_MAX_PAYLOAD_SIZE)
++		return false;
++
++	/*
++	 * For non-GSO CHECKSUM_PARTIAL packets, the networking stack already
++	 * seeded the pseudo-header checksum at csum_start + csum_offset. Sum
++	 * the copied frames directly from csum_start (handling IPv4, IPv6
++	 * with extension headers, VLAN/QinQ, and zero-copy shared pages
++	 * without linearizing skb).
++	 */
++	if (!skb_is_gso(skb)) {
++		int csum_start_i = skb_checksum_start_offset(skb);
++		unsigned int csum_start, csum_end;
++
++		if (csum_start_i < 0)
++			return false;
++		csum_start = csum_start_i;
++		if (csum_start > frame0_size || csum_start > skb->len)
++			return false;
++		if (check_add_overflow(csum_start,
++				       (unsigned int)skb->csum_offset,
++				       &tucso_off) ||
++		    check_add_overflow(tucso_off, (unsigned int)sizeof(__sum16),
++				       &csum_end) ||
++		    csum_end > frame0_size)
++			return false;
++
++		offset = csum_start;
++		tucso = dest + tucso_off;
++		wsum = 0;
+ 
+-	if (skb->ip_summed != CHECKSUM_PARTIAL) {
+-		/* No need to calculate checksum so we just update the
+-		 * total frame count and sync the frames for DMA.
+-		 */
+ 		for (i = 0; i < frame_count; i++) {
++			unsigned int fsize;
++
+ 			hdr = page_address(frames[i]->page);
++			fsize = le32_to_cpu(hdr->frame_size);
++			if (fsize > TBNET_MAX_PAYLOAD_SIZE || offset > fsize)
++				return false;
++			dest = (void *)(hdr + 1) + offset;
++			len = fsize - offset;
++			wsum = csum_block_add(wsum, csum_partial(dest, len, 0),
++					      pos);
++			pos += len;
+ 			hdr->frame_count = cpu_to_le32(frame_count);
+ 			trace_tbnet_tx_ip_frame(hdr->frame_size, hdr->frame_id,
+-						hdr->frame_index, hdr->frame_count);
+-			dma_sync_single_for_device(dma_dev,
+-				frames[i]->frame.buffer_phy,
+-				tb_ring_frame_size(&frames[i]->frame),
+-						   DMA_TO_DEVICE);
++						hdr->frame_index,
++						hdr->frame_count);
++			offset = 0;
+ 		}
+ 
++		*tucso = csum_fold(wsum) ?: CSUM_MANGLED_0;
+ 		return true;
+ 	}
+ 
++	net_off_i = skb_network_offset(skb);
++	trans_off_i = skb_transport_offset(skb);
++	if (net_off_i < 0 || trans_off_i < 0 ||
++	    (unsigned int)trans_off_i > frame0_size ||
++	    (unsigned int)trans_off_i > skb->len)
++		return false;
++
++	net_off = net_off_i;
++	trans_off = trans_off_i;
++	offset = trans_off;
++
+ 	if (protocol == htons(ETH_P_8021Q)) {
+ 		struct vlan_hdr *vhdr, vh;
+ 
+@@ -1325,50 +1415,84 @@ static bool tbnet_xmit_csum_and_map(struct tbnet *net, struct sk_buff *skb,
+ 		protocol = vhdr->h_vlan_encapsulated_proto;
+ 	}
+ 
+-	/* Data points on the beginning of packet.
+-	 * Check is the checksum absolute place in the packet.
+-	 * ipcso will update IP checksum.
+-	 * tucso will update TCP/UDP checksum.
++	/*
++	 * Validate that all GSO headers and checksum fields reside inside both
++	 * linear skb->data and frames[0]->page before updating checksums.
+ 	 */
+ 	if (protocol == htons(ETH_P_IP)) {
+-		__sum16 *ipcso = dest + ((void *)&(ip_hdr(skb)->check) - data);
++		const struct iphdr *iph;
++		unsigned int ip_hdr_len, ipcso_off;
++		__sum16 *ipcso;
+ 
++		if (net_off > limit || limit - net_off < sizeof(*iph))
++			return false;
++
++		iph = ip_hdr(skb);
++		if (iph->ihl < 5)
++			return false;
++		ip_hdr_len = iph->ihl * 4U;
++		if (ip_hdr_len > limit - net_off)
++			return false;
++
++		ipcso_off = net_off + offsetof(struct iphdr, check);
++		ipcso = dest + ipcso_off;
+ 		*ipcso = 0;
+-		*ipcso = ip_fast_csum(dest + skb_network_offset(skb),
+-				      ip_hdr(skb)->ihl);
++		*ipcso = ip_fast_csum(dest + net_off, iph->ihl);
++
++		if (iph->protocol == IPPROTO_TCP) {
++			if (trans_off > limit ||
++			    limit - trans_off < sizeof(struct tcphdr))
++				return false;
++			tucso_off = trans_off + offsetof(struct tcphdr, check);
++		} else if (iph->protocol == IPPROTO_UDP) {
++			if (trans_off > limit ||
++			    limit - trans_off < sizeof(struct udphdr))
++				return false;
++			tucso_off = trans_off + offsetof(struct udphdr, check);
++			is_udp = true;
++		} else {
++			return false;
++		}
+ 
+-		if (ip_hdr(skb)->protocol == IPPROTO_TCP)
+-			tucso = dest + ((void *)&(tcp_hdr(skb)->check) - data);
+-		else if (ip_hdr(skb)->protocol == IPPROTO_UDP)
+-			tucso = dest + ((void *)&(udp_hdr(skb)->check) - data);
+-		else
++		tucso = dest + tucso_off;
++		*tucso = ~csum_tcpudp_magic(iph->saddr, iph->daddr, 0,
++					    iph->protocol, 0);
++	} else if (skb_is_gso_v6(skb)) {
++		const struct ipv6hdr *ip6h;
++
++		if (net_off > limit || limit - net_off < sizeof(*ip6h))
++			return false;
++		if (trans_off > limit ||
++		    limit - trans_off < sizeof(struct tcphdr))
+ 			return false;
+ 
+-		*tucso = ~csum_tcpudp_magic(ip_hdr(skb)->saddr,
+-					    ip_hdr(skb)->daddr, 0,
+-					    ip_hdr(skb)->protocol, 0);
+-	} else if (skb_is_gso(skb) && skb_is_gso_v6(skb)) {
+-		tucso = dest + ((void *)&(tcp_hdr(skb)->check) - data);
+-		*tucso = ~csum_ipv6_magic(&ipv6_hdr(skb)->saddr,
+-					  &ipv6_hdr(skb)->daddr, 0,
++		ip6h = ipv6_hdr(skb);
++		tucso_off = trans_off + offsetof(struct tcphdr, check);
++		tucso = dest + tucso_off;
++		*tucso = ~csum_ipv6_magic(&ip6h->saddr, &ip6h->daddr, 0,
+ 					  IPPROTO_TCP, 0);
+-	} else if (protocol == htons(ETH_P_IPV6)) {
+-		tucso = dest + skb_checksum_start_offset(skb) + skb->csum_offset;
+-		*tucso = ~csum_ipv6_magic(&ipv6_hdr(skb)->saddr,
+-					  &ipv6_hdr(skb)->daddr, 0,
+-					  ipv6_hdr(skb)->nexthdr, 0);
+ 	} else {
+ 		return false;
+ 	}
+ 
++	/* Remove payload length from checksum */
++	paylen = skb->len - offset;
++	wsum = (__force __wsum)htonl(paylen);
++
+ 	/* First frame was headers, rest of the frames contain data.
+ 	 * Calculate checksum over each frame.
+ 	 */
+ 	for (i = 0; i < frame_count; i++) {
++		unsigned int fsize;
++
+ 		hdr = page_address(frames[i]->page);
++		fsize = le32_to_cpu(hdr->frame_size);
++		if (fsize > TBNET_MAX_PAYLOAD_SIZE || offset > fsize)
++			return false;
+ 		dest = (void *)(hdr + 1) + offset;
+-		len = le32_to_cpu(hdr->frame_size) - offset;
+-		wsum = csum_partial(dest, len, wsum);
++		len = fsize - offset;
++		wsum = csum_block_add(wsum, csum_partial(dest, len, 0), pos);
++		pos += len;
+ 		hdr->frame_count = cpu_to_le32(frame_count);
+ 		trace_tbnet_tx_ip_frame(hdr->frame_size, hdr->frame_id,
+ 					hdr->frame_index, hdr->frame_count);
+@@ -1377,13 +1501,49 @@ static bool tbnet_xmit_csum_and_map(struct tbnet *net, struct sk_buff *skb,
+ 	}
+ 
+ 	*tucso = csum_fold(wsum);
++	if (is_udp && !*tucso)
++		*tucso = CSUM_MANGLED_0;
++
++	return true;
++}
++
++static bool tbnet_xmit_csum_and_map(struct tbnet *net, struct sk_buff *skb,
++				    struct tbnet_frame **frames,
++				    u32 frame_count)
++{
++	struct thunderbolt_ip_frame_header *hdr;
++	struct device *dma_dev = tb_ring_dma_device(net->tx_ring.ring);
++	unsigned int i;
++
++	if (skb->ip_summed != CHECKSUM_PARTIAL) {
++		/* No need to calculate checksum so we just update the
++		 * total frame count and sync the frames for DMA.
++		 */
++		for (i = 0; i < frame_count; i++) {
++			hdr = page_address(frames[i]->page);
++			hdr->frame_count = cpu_to_le32(frame_count);
++			trace_tbnet_tx_ip_frame(hdr->frame_size, hdr->frame_id,
++						hdr->frame_index,
++						hdr->frame_count);
++			dma_sync_single_for_device(dma_dev,
++						   frames[i]->frame.buffer_phy,
++						   tb_ring_frame_size(&frames[i]->frame),
++						   DMA_TO_DEVICE);
++		}
++
++		return true;
++	}
++
++	if (!tbnet_xmit_csum_frames(skb, frames, frame_count))
++		return false;
+ 
+ 	/* Checksum is finally calculated and we don't touch the memory
+ 	 * anymore, so DMA sync the frames now.
+ 	 */
+ 	for (i = 0; i < frame_count; i++) {
+ 		dma_sync_single_for_device(dma_dev, frames[i]->frame.buffer_phy,
+-			tb_ring_frame_size(&frames[i]->frame), DMA_TO_DEVICE);
++					   tb_ring_frame_size(&frames[i]->frame),
++					   DMA_TO_DEVICE);
+ 	}
+ 
+ 	return true;
+@@ -1405,18 +1565,26 @@ static netdev_tx_t tbnet_start_xmit(struct sk_buff *skb,
+ 	struct tbnet_frame *frames[MAX_SKB_FRAGS];
+ 	u16 frame_id = atomic_read(&net->frame_id);
+ 	struct thunderbolt_ip_frame_header *hdr;
+-	unsigned int len = skb_headlen(skb);
+-	unsigned int data_len = skb->len;
+-	unsigned int nframes, i;
++	unsigned int len, data_len, nframes, i;
++	unsigned int alloc_frames = 0;
+ 	unsigned int frag = 0;
+-	void *src = skb->data;
+ 	u32 frame_index = 0;
+ 	bool unmap = false;
+-	void *dest;
++	void *src, *dest;
+ 
+ 	trace_tbnet_tx_skb(skb);
+ 
++	if (tbnet_prepare_non_gso_csum(skb))
++		goto err_drop;
++
++	len = skb_headlen(skb);
++	data_len = skb->len;
++	src = skb->data;
++
+ 	nframes = DIV_ROUND_UP(data_len, TBNET_MAX_PAYLOAD_SIZE);
++	if (unlikely(!data_len || nframes > ARRAY_SIZE(frames)))
++		goto err_drop;
++
+ 	if (tbnet_available_buffers(&net->tx_ring) < nframes) {
+ 		netif_stop_queue(net->dev);
+ 		return NETDEV_TX_BUSY;
+@@ -1425,6 +1593,7 @@ static netdev_tx_t tbnet_start_xmit(struct sk_buff *skb,
+ 	frames[frame_index] = tbnet_get_tx_buffer(net);
+ 	if (!frames[frame_index])
+ 		goto err_drop;
++	alloc_frames++;
+ 
+ 	hdr = page_address(frames[frame_index]->page);
+ 	dest = hdr + 1;
+@@ -1475,6 +1644,7 @@ static netdev_tx_t tbnet_start_xmit(struct sk_buff *skb,
+ 		frames[frame_index] = tbnet_get_tx_buffer(net);
+ 		if (!frames[frame_index])
+ 			goto err_drop;
++		alloc_frames++;
+ 
+ 		hdr = page_address(frames[frame_index]->page);
+ 		dest = hdr + 1;
+@@ -1530,7 +1700,7 @@ static netdev_tx_t tbnet_start_xmit(struct sk_buff *skb,
+ 
+ err_drop:
+ 	/* We can re-use the buffers */
+-	net->tx_ring.cons -= frame_index;
++	net->tx_ring.cons -= alloc_frames;
+ 
+ 	dev_kfree_skb_any(skb);
+ 	net->stats.tx_errors++;
+@@ -1849,3 +2019,239 @@ MODULE_AUTHOR("Michael Jamet <michael.jamet@intel.com>");
+ MODULE_AUTHOR("Mika Westerberg <mika.westerberg@linux.intel.com>");
+ MODULE_DESCRIPTION("Thunderbolt/USB4 network driver");
+ MODULE_LICENSE("GPL v2");
++
++#if IS_ENABLED(CONFIG_USB4_KUNIT_TEST)
++#include <kunit/test.h>
++
++static void tbnet_test_rx_short_head_pull(struct kunit *test)
++{
++	struct page *p0, *p1;
++	struct sk_buff *skb;
++	u8 *buf0, *buf1;
++
++	/*
++	 * Multi-frame RX packet with first frame < ETH_HLEN (4 bytes) and
++	 * second frame in a page frag (16 bytes): pskb_may_pull(ETH_HLEN)
++	 * must pull the Ethernet header into linear space before
++	 * eth_type_trans() instead of triggering __skb_pull() BUG().
++	 */
++	p0 = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_COMP,
++			 TBNET_RX_PAGE_ORDER);
++	p1 = alloc_pages(GFP_KERNEL | __GFP_ZERO | __GFP_COMP,
++			 TBNET_RX_PAGE_ORDER);
++	KUNIT_ASSERT_NOT_NULL(test, p0);
++	KUNIT_ASSERT_NOT_NULL(test, p1);
++
++	buf0 = page_address(p0);
++	buf1 = page_address(p1);
++	buf1[sizeof(struct thunderbolt_ip_frame_header) + 8] = 0x08;
++	buf1[sizeof(struct thunderbolt_ip_frame_header) + 9] = 0x00;
++
++	skb = build_skb(buf0, TBNET_RX_PAGE_SIZE);
++	if (!skb) {
++		__free_pages(p0, TBNET_RX_PAGE_ORDER);
++		__free_pages(p1, TBNET_RX_PAGE_ORDER);
++		KUNIT_FAIL(test, "build_skb failed");
++		return;
++	}
++	skb_reserve(skb, sizeof(struct thunderbolt_ip_frame_header));
++	skb_put(skb, 4);
++	skb_add_rx_frag(skb, 0, p1, sizeof(struct thunderbolt_ip_frame_header),
++			16, TBNET_RX_PAGE_SIZE -
++			sizeof(struct thunderbolt_ip_frame_header));
++	KUNIT_EXPECT_EQ(test, skb_headlen(skb), 4U);
++	KUNIT_EXPECT_EQ(test, skb->len, 20U);
++	KUNIT_EXPECT_TRUE(test, pskb_may_pull(skb, ETH_HLEN));
++	KUNIT_EXPECT_GE(test, skb_headlen(skb), (unsigned int)ETH_HLEN);
++	kfree_skb(skb);
++
++	/* Single-frame runt packet (< ETH_HLEN) must fail pskb_may_pull. */
++	skb = alloc_skb(64, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	skb_put(skb, 4);
++	KUNIT_EXPECT_FALSE(test, pskb_may_pull(skb, ETH_HLEN));
++	kfree_skb(skb);
++}
++
++static void tbnet_test_xmit_csum_bounds_and_mangled_zero(struct kunit *test)
++{
++	struct thunderbolt_ip_frame_header *hdr, *hdr1;
++	struct tbnet_frame tf0 = {}, tf1 = {};
++	struct tbnet_frame *frames[2] = { &tf0, &tf1 };
++	struct sk_buff *skb;
++	struct iphdr *iph;
++	struct tcphdr *th;
++	struct udphdr *uh;
++	struct page *page0, *page1, *zpage;
++	u8 *payload0, *payload1;
++
++	page0 = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	page1 = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	KUNIT_ASSERT_NOT_NULL(test, page0);
++	KUNIT_ASSERT_NOT_NULL(test, page1);
++	tf0.page = page0;
++	tf1.page = page1;
++	hdr = page_address(page0);
++	hdr1 = page_address(page1);
++	payload0 = (u8 *)(hdr + 1);
++	payload1 = (u8 *)(hdr1 + 1);
++
++	/* GSO transport offset > frame0_size must fail cleanly without underflow. */
++	skb = alloc_skb(64, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	skb_put_zero(skb, 64);
++	skb->protocol = htons(ETH_P_IP);
++	skb->ip_summed = CHECKSUM_PARTIAL;
++	skb_shinfo(skb)->gso_size = 1448;
++	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV4;
++	skb_set_network_header(skb, ETH_HLEN);
++	skb_set_transport_header(skb, ETH_HLEN + sizeof(struct iphdr));
++	hdr->frame_size = cpu_to_le32(ETH_HLEN + 4);
++	KUNIT_EXPECT_FALSE(test, tbnet_xmit_csum_frames(skb, frames, 1));
++	kfree_skb(skb);
++
++	/* GSO IPv4 header with invalid ihl < 5 must be rejected. */
++	skb = alloc_skb(64, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	skb_put_zero(skb, 64);
++	skb->protocol = htons(ETH_P_IP);
++	skb->ip_summed = CHECKSUM_PARTIAL;
++	skb_shinfo(skb)->gso_size = 1448;
++	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV4;
++	skb_set_network_header(skb, ETH_HLEN);
++	skb_set_transport_header(skb, ETH_HLEN + sizeof(struct iphdr));
++	iph = ip_hdr(skb);
++	iph->version = 4;
++	iph->ihl = 2;
++	iph->protocol = IPPROTO_TCP;
++	hdr->frame_size = cpu_to_le32(64);
++	memcpy(payload0, skb->data, 64);
++	KUNIT_EXPECT_FALSE(test, tbnet_xmit_csum_frames(skb, frames, 1));
++	kfree_skb(skb);
++
++	/* Non-GSO csum_start + csum_offset past frame0_size rejected in inline path. */
++	skb = alloc_skb(64, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	skb_put_zero(skb, 64);
++	skb->ip_summed = CHECKSUM_PARTIAL;
++	skb->csum_start = skb_headroom(skb) + 32;
++	skb->csum_offset = 40;
++	hdr->frame_size = cpu_to_le32(64);
++	KUNIT_EXPECT_FALSE(test, tbnet_xmit_csum_frames(skb, frames, 1));
++	KUNIT_EXPECT_LT(test, tbnet_prepare_non_gso_csum(skb), 0);
++	kfree_skb(skb);
++
++	/* Non-GSO IPv6 with >4 KiB extension headers falls back to skb_checksum_help. */
++	skb = alloc_skb(TBNET_MAX_PAYLOAD_SIZE + 64, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	skb_put_zero(skb, TBNET_MAX_PAYLOAD_SIZE + 64);
++	skb->protocol = htons(ETH_P_IPV6);
++	skb->ip_summed = CHECKSUM_PARTIAL;
++	skb->csum_start = skb_headroom(skb) + TBNET_MAX_PAYLOAD_SIZE + 16;
++	skb->csum_offset = offsetof(struct udphdr, check);
++	KUNIT_EXPECT_EQ(test, tbnet_prepare_non_gso_csum(skb), 0);
++	KUNIT_EXPECT_EQ(test, (unsigned int)skb->ip_summed,
++			(unsigned int)CHECKSUM_NONE);
++	kfree_skb(skb);
++
++	/*
++	 * Non-GSO shared-frag (sendfile/MSG_ZEROCOPY) packet with headers in
++	 * frame 0 must NOT linearize in tbnet_prepare_non_gso_csum(), and
++	 * tbnet_xmit_csum_frames() must fold 0 to CSUM_MANGLED_0 across frames.
++	 */
++	zpage = alloc_page(GFP_KERNEL | __GFP_ZERO);
++	KUNIT_ASSERT_NOT_NULL(test, zpage);
++	skb = alloc_skb(128, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	skb_put_zero(skb, ETH_HLEN + sizeof(struct iphdr) + sizeof(struct udphdr));
++	skb_add_rx_frag(skb, 0, zpage, 0, 2, PAGE_SIZE);
++	skb_shinfo(skb)->flags |= SKBFL_SHARED_FRAG;
++	skb->protocol = htons(ETH_P_IP);
++	skb->ip_summed = CHECKSUM_PARTIAL;
++	skb_set_network_header(skb, ETH_HLEN);
++	skb_set_transport_header(skb, ETH_HLEN + sizeof(struct iphdr));
++	skb->csum_start = skb_transport_header(skb) - skb->head;
++	skb->csum_offset = offsetof(struct udphdr, check);
++	iph = ip_hdr(skb);
++	iph->version = 4;
++	iph->ihl = 5;
++	iph->tot_len = htons(sizeof(struct iphdr) + sizeof(struct udphdr) + 2);
++	iph->protocol = IPPROTO_UDP;
++	iph->saddr = htonl(0x0a000001);
++	iph->daddr = htonl(0x0a000002);
++	uh = udp_hdr(skb);
++	uh->source = htons(1234);
++	uh->dest = htons(5678);
++	uh->len = htons(sizeof(struct udphdr) + 2);
++	uh->check = ~csum_tcpudp_magic(iph->saddr, iph->daddr,
++				       sizeof(*uh) + 2, IPPROTO_UDP, 0);
++	/* Choose the 2-byte frag payload so full UDP checksum folds to 0x0000. */
++	{
++		__wsum s = csum_partial(uh, sizeof(*uh), 0);
++
++		*(__sum16 *)page_address(zpage) = csum_fold(s);
++	}
++	KUNIT_EXPECT_EQ(test, tbnet_prepare_non_gso_csum(skb), 0);
++	KUNIT_EXPECT_EQ(test, (unsigned int)skb->ip_summed,
++			(unsigned int)CHECKSUM_PARTIAL);
++	KUNIT_EXPECT_TRUE(test, skb_is_nonlinear(skb));
++
++	hdr->frame_size = cpu_to_le32(ETH_HLEN + sizeof(struct iphdr) +
++				      sizeof(struct udphdr));
++	memcpy(payload0, skb->data, le32_to_cpu(hdr->frame_size));
++	hdr1->frame_size = cpu_to_le32(2);
++	memcpy(payload1, page_address(zpage), 2);
++	KUNIT_EXPECT_TRUE(test, tbnet_xmit_csum_frames(skb, frames, 2));
++	uh = (struct udphdr *)(payload0 + ETH_HLEN + sizeof(struct iphdr));
++	KUNIT_EXPECT_EQ(test, (__force u16)uh->check,
++			(__force u16)CSUM_MANGLED_0);
++	kfree_skb(skb);
++
++	/* Valid IPv4 TCP GSO multi-frame checksum succeeds and computes ip/tcp csums. */
++	skb = alloc_skb(128, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	skb_put_zero(skb, ETH_HLEN + sizeof(struct iphdr) + sizeof(struct tcphdr) + 4);
++	skb->protocol = htons(ETH_P_IP);
++	skb->ip_summed = CHECKSUM_PARTIAL;
++	skb_shinfo(skb)->gso_size = 1448;
++	skb_shinfo(skb)->gso_type = SKB_GSO_TCPV4;
++	skb_set_network_header(skb, ETH_HLEN);
++	skb_set_transport_header(skb, ETH_HLEN + sizeof(struct iphdr));
++	iph = ip_hdr(skb);
++	iph->version = 4;
++	iph->ihl = 5;
++	iph->tot_len = htons(sizeof(struct iphdr) + sizeof(struct tcphdr) + 4);
++	iph->protocol = IPPROTO_TCP;
++	iph->saddr = htonl(0x0a000001);
++	iph->daddr = htonl(0x0a000002);
++	th = tcp_hdr(skb);
++	th->source = htons(80);
++	th->dest = htons(443);
++	th->doff = 5;
++	hdr->frame_size = cpu_to_le32(ETH_HLEN + sizeof(struct iphdr) +
++				      sizeof(struct tcphdr));
++	memcpy(payload0, skb->data, le32_to_cpu(hdr->frame_size));
++	hdr1->frame_size = cpu_to_le32(4);
++	memcpy(payload1, "abcd", 4);
++	KUNIT_EXPECT_TRUE(test, tbnet_xmit_csum_frames(skb, frames, 2));
++	iph = (struct iphdr *)(payload0 + ETH_HLEN);
++	KUNIT_EXPECT_EQ(test, (__force u16)ip_fast_csum(iph, iph->ihl), 0U);
++	kfree_skb(skb);
++
++	__free_page(page0);
++	__free_page(page1);
++}
++
++static struct kunit_case tbnet_test_cases[] = {
++	KUNIT_CASE(tbnet_test_rx_short_head_pull),
++	KUNIT_CASE(tbnet_test_xmit_csum_bounds_and_mangled_zero),
++	{}
++};
++
++static struct kunit_suite tbnet_test_suite = {
++	.name = "thunderbolt_net",
++	.test_cases = tbnet_test_cases,
++};
++
++kunit_test_suite(tbnet_test_suite);
++#endif /* IS_ENABLED(CONFIG_USB4_KUNIT_TEST) */
+diff --git a/drivers/nvme/host/apple-internal.h b/drivers/nvme/host/apple-internal.h
+index b8e0b8a9d4f6..f3e3a086cebf 100644
+--- a/drivers/nvme/host/apple-internal.h
++++ b/drivers/nvme/host/apple-internal.h
+@@ -146,6 +146,12 @@ struct apple_nvme_hw {
+ 	unsigned int poweroff_budget_ms;
+ 	/* A reset with the controller enabled wedges ANS: disable it at a panic. */
+ 	bool panic_quiesce;
++	/*
++	 * Arm AXI2AF idle fabric gating (+0x4/+0x8 bit 0) at probe so
++	 * hardware auto-PM on ps_ans can clock-gate on cold boot before the
++	 * first deep sleep.
++	 */
++	bool arm_axi2af_on_probe;
+ 	u32 max_queue_depth;
+ 	unsigned long quirks;
+ };
+@@ -219,6 +225,8 @@ struct apple_nvme {
+ 	void __iomem *mmio_coproc;
+ 	void __iomem *mmio_nvme;
+ 	void __iomem *mmio_nvmmu;
++	void __iomem *mmio_axi2af;
++	resource_size_t mmio_axi2af_size;
+ 	const struct apple_nvme_hw *hw;
+ 
+ 	struct device **pd_dev;
+diff --git a/drivers/nvme/host/apple-kunit.c b/drivers/nvme/host/apple-kunit.c
+index 0e4075239d1b..31e8fe68903e 100644
+--- a/drivers/nvme/host/apple-kunit.c
++++ b/drivers/nvme/host/apple-kunit.c
+@@ -1931,6 +1931,64 @@ static void apple_nvme_test_remove_ioq_no_tag(struct kunit *test)
+ 	flush_work(&r->work);
+ }
+ 
++static void apple_nvme_test_t6041_axi2af_gating(struct kunit *test)
++{
++	u32 *regs;
++	void __iomem *base;
++
++	KUNIT_EXPECT_NE(test, apple_nvme_t6041_hw.quirks & NVME_QUIRK_NO_APST,
++			0UL);
++	KUNIT_EXPECT_NE(test, apple_nvme_t6040_hw.quirks & NVME_QUIRK_NO_APST,
++			0UL);
++	KUNIT_EXPECT_TRUE(test, apple_nvme_t6041_hw.arm_axi2af_on_probe);
++	KUNIT_EXPECT_FALSE(test, apple_nvme_t6040_hw.arm_axi2af_on_probe);
++	KUNIT_EXPECT_FALSE(test, apple_nvme_t6050_hw.arm_axi2af_on_probe);
++
++	/* Non-T6041 machines (e.g. T6040 sharing apple,t6041-nvme-ans2) stay on T6040. */
++	if (of_machine_is_compatible("apple,t6041"))
++		KUNIT_EXPECT_PTR_EQ(test,
++				    apple_nvme_resolve_hw(&apple_nvme_t6041_hw),
++				    &apple_nvme_t6041_hw);
++	else
++		KUNIT_EXPECT_PTR_EQ(test,
++				    apple_nvme_resolve_hw(&apple_nvme_t6041_hw),
++				    &apple_nvme_t6040_hw);
++	KUNIT_EXPECT_PTR_EQ(test, apple_nvme_resolve_hw(&apple_nvme_t6040_hw),
++			    &apple_nvme_t6040_hw);
++	KUNIT_EXPECT_PTR_EQ(test, apple_nvme_resolve_hw(&apple_nvme_t6050_hw),
++			    &apple_nvme_t6050_hw);
++
++	regs = kunit_kcalloc(test, APPLE_NVME_AXI2AF_MIN_SIZE / sizeof(u32),
++			     sizeof(u32), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, regs);
++	base = (__force void __iomem *)regs;
++
++	KUNIT_EXPECT_FALSE(test,
++			   apple_nvme_arm_axi2af_gating(NULL,
++							APPLE_NVME_AXI2AF_MIN_SIZE));
++	KUNIT_EXPECT_FALSE(test,
++			   apple_nvme_arm_axi2af_gating(base,
++							APPLE_NVME_AXI2AF_MIN_SIZE - 4));
++	KUNIT_EXPECT_EQ(test, regs[APPLE_NVME_AXI2AF_EN0 / sizeof(u32)], 0U);
++	KUNIT_EXPECT_EQ(test, regs[APPLE_NVME_AXI2AF_EN1 / sizeof(u32)], 0U);
++
++	/* Arm bit 0 while preserving existing upper bits. */
++	regs[APPLE_NVME_AXI2AF_EN0 / sizeof(u32)] = 0xa5a50000;
++	regs[APPLE_NVME_AXI2AF_EN1 / sizeof(u32)] = 0x5a5a0002;
++	KUNIT_EXPECT_TRUE(test,
++			  apple_nvme_arm_axi2af_gating(base,
++						       APPLE_NVME_AXI2AF_MIN_SIZE));
++	KUNIT_EXPECT_EQ(test, regs[APPLE_NVME_AXI2AF_EN0 / sizeof(u32)], 0xa5a50001U);
++	KUNIT_EXPECT_EQ(test, regs[APPLE_NVME_AXI2AF_EN1 / sizeof(u32)], 0x5a5a0003U);
++
++	/* Repeated call is idempotent. */
++	KUNIT_EXPECT_TRUE(test,
++			  apple_nvme_arm_axi2af_gating(base,
++						       APPLE_NVME_AXI2AF_MIN_SIZE));
++	KUNIT_EXPECT_EQ(test, regs[APPLE_NVME_AXI2AF_EN0 / sizeof(u32)], 0xa5a50001U);
++	KUNIT_EXPECT_EQ(test, regs[APPLE_NVME_AXI2AF_EN1 / sizeof(u32)], 0x5a5a0003U);
++}
++
+ static struct kunit_case apple_nvme_test_cases[] = {
+ 	KUNIT_CASE(apple_nvme_test_shutdown_timeout),
+ 	KUNIT_CASE(apple_nvme_test_shn_skip),
+@@ -1961,6 +2019,7 @@ static struct kunit_case apple_nvme_test_cases[] = {
+ 	KUNIT_CASE(apple_nvme_test_suspend_waits_for_reset),
+ 	KUNIT_CASE(apple_nvme_test_refused_sleep_restarts),
+ 	KUNIT_CASE(apple_nvme_test_remove_ioq_no_tag),
++	KUNIT_CASE(apple_nvme_test_t6041_axi2af_gating),
+ 	{}
+ };
+ 
+diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
+index 20e1fe2f0071..340c8388d4aa 100644
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -89,6 +89,10 @@
+ #define APPLE_ANS_SECURE_QREG_SHIFT	 0x4000
+ #define APPLE_ANS_SECURE_LINEAR_SQ_CTRL	 0x2813c
+ 
++#define APPLE_NVME_AXI2AF_EN0		0x04
++#define APPLE_NVME_AXI2AF_EN1		0x08
++#define   APPLE_NVME_AXI2AF_EN_BIT	BIT(0)
++#define APPLE_NVME_AXI2AF_MIN_SIZE	(APPLE_NVME_AXI2AF_EN1 + sizeof(u32))
+ /*
+  * This controller is a bit weird in the way command tags works: Both the
+  * admin and the IO queue share the same tag space. Additionally, tags
+@@ -183,6 +187,9 @@ struct apple_nvme_iod {
+ 	unsigned int tcb_stale_stops;
+ };
+ 
++static const struct apple_nvme_hw apple_nvme_t6040_hw;
++static const struct apple_nvme_hw apple_nvme_t6041_hw;
++
+ /*
+  * Controllers that failed to stop. Unknown DMA ownership survives driver
+  * unbind; never admit the same controller again until the platform has
+@@ -3609,6 +3616,42 @@ static void apple_nvme_flush_work(struct work_struct *work)
+ 	}
+ }
+ 
++/*
++ * T6040 shares the "apple,t6041-nvme-ans2" compatible in t604x.dtsi. Keep
++ * T6040 on apple_nvme_t6040_hw (leaving AXI2AF untouched) unless the machine
++ * is explicitly T6041.
++ */
++static const struct apple_nvme_hw *
++apple_nvme_resolve_hw(const struct apple_nvme_hw *hw)
++{
++	if (hw == &apple_nvme_t6041_hw &&
++	    !of_machine_is_compatible("apple,t6041"))
++		return &apple_nvme_t6040_hw;
++
++	return hw;
++}
++
++static bool apple_nvme_arm_axi2af_gating(void __iomem *axi2af,
++					 resource_size_t size)
++{
++	u32 v0, v1;
++
++	if (!axi2af || size < APPLE_NVME_AXI2AF_MIN_SIZE)
++		return false;
++
++	v0 = readl(axi2af + APPLE_NVME_AXI2AF_EN0);
++	if (!(v0 & APPLE_NVME_AXI2AF_EN_BIT))
++		writel(v0 | APPLE_NVME_AXI2AF_EN_BIT,
++		       axi2af + APPLE_NVME_AXI2AF_EN0);
++
++	v1 = readl(axi2af + APPLE_NVME_AXI2AF_EN1);
++	if (!(v1 & APPLE_NVME_AXI2AF_EN_BIT))
++		writel(v1 | APPLE_NVME_AXI2AF_EN_BIT,
++		       axi2af + APPLE_NVME_AXI2AF_EN1);
++
++	return true;
++}
++
+ static struct apple_nvme *apple_nvme_alloc(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -3650,7 +3693,7 @@ static struct apple_nvme *apple_nvme_alloc(struct platform_device *pdev)
+ 	/* Its resume waits on the coprocessor (0.2 to 0.9 s after a real sleep): not in the others' way. */
+ 	device_enable_async_suspend(&pdev->dev);
+ 
+-	anv->hw = of_device_get_match_data(&pdev->dev);
++	anv->hw = apple_nvme_resolve_hw(of_device_get_match_data(&pdev->dev));
+ 	if (!anv->hw)
+ 		return ERR_PTR(-ENODEV);
+ 
+@@ -3827,6 +3870,21 @@ static struct apple_nvme *apple_nvme_alloc(struct platform_device *pdev)
+ 	if (ret)
+ 		goto out_detach_genpd;
+ 
++	if (anv->hw->arm_axi2af_on_probe) {
++		struct resource *axi_res;
++
++		axi_res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
++						       "axi2af");
++		if (axi_res) {
++			anv->mmio_axi2af = devm_ioremap_resource(dev, axi_res);
++			if (IS_ERR(anv->mmio_axi2af)) {
++				ret = PTR_ERR(anv->mmio_axi2af);
++				goto out_detach_genpd;
++			}
++			anv->mmio_axi2af_size = resource_size(axi_res);
++		}
++	}
++
+ 	if (anv->hw->has_lsq_nvmmu) {
+ 		ret = devm_blk_crypto_profile_init(dev, &anv->crypto_profile, 0);
+ 		if (ret)
+@@ -4019,6 +4077,10 @@ static int apple_nvme_probe(struct platform_device *pdev)
+ 		apple_rtkit_set_warm_epmap_mask(anv->rtk, anv->hw->sleep_epmap_last_mask);
+ 	}
+ 
++	if (anv->hw->arm_axi2af_on_probe && anv->mmio_axi2af)
++		apple_nvme_arm_axi2af_gating(anv->mmio_axi2af,
++					     anv->mmio_axi2af_size);
++
+ 	apple_nvme_set_reset_ready(anv, true);
+ 	nvme_reset_ctrl(&anv->ctrl);
+ 	async_schedule(apple_nvme_async_probe, anv);
+@@ -4803,6 +4865,25 @@ static const struct apple_nvme_hw apple_nvme_t6040_hw = {
+ 	.quirks = NVME_QUIRK_NO_APST,
+ };
+ 
++/*
++ * T6041 (M4 Max) with the 26.x ANS firmware: same split NVMMU layout and
++ * quirks as T6040, with cold-boot AXI2AF idle fabric gating armed at probe.
++ */
++static const struct apple_nvme_hw apple_nvme_t6041_hw = {
++	.has_lsq_nvmmu = true,
++	.has_separate_nvmmu = true,
++	.needs_ioq_registers = true,
++	.lsq_in_nvmmu = true,
++	.max_queue_depth = 64,
++	/* ANS takes part in a firmware sleep, whole endpoint map echoed. */
++	.sleep_traced = true,
++	.sleep_flush_max_nsid = 1,
++	.sleep_shn = NVME_CC_SHN_MASK,
++	.panic_quiesce = true,
++	.arm_axi2af_on_probe = true,
++	.quirks = NVME_QUIRK_NO_APST,
++};
++
+ /*
+  * T6050 (M5 family, including J714s M5 Pro) ANS on bare metal: T6040's split layout (a 64 KiB "nvme"
+  * block, a separate NVMMU, linear submission queues), 64 queue entries. Like
+@@ -4845,7 +4926,7 @@ static const struct apple_nvme_hw apple_nvme_t8152_hw = {
+ static const struct of_device_id apple_nvme_of_match[] = {
+ 	{ .compatible = "apple,t6030-nvme-ans3", .data = &apple_nvme_t8122_hw },
+ 	{ .compatible = "apple,t6031-nvme-ans2", .data = &apple_nvme_t8122_hw },
+-	{ .compatible = "apple,t6041-nvme-ans2", .data = &apple_nvme_t6040_hw },
++	{ .compatible = "apple,t6041-nvme-ans2", .data = &apple_nvme_t6041_hw },
+ 	{ .compatible = "apple,t6050-nvme-ans2", .data = &apple_nvme_t6050_hw },
+ 	{ .compatible = "apple,t8015-nvme-ans2", .data = &apple_nvme_t8015_hw },
+ 	{ .compatible = "apple,t8103-nvme-ans2", .data = &apple_nvme_t8103_hw },
+diff --git a/drivers/pci/controller/pcie-apple-core.c b/drivers/pci/controller/pcie-apple-core.c
+index 15716dfc4d7d..6b6b366d024c 100644
+--- a/drivers/pci/controller/pcie-apple-core.c
++++ b/drivers/pci/controller/pcie-apple-core.c
+@@ -179,6 +179,7 @@ static const struct hw_info t6041_hw = {
+ 	 */
+ 	.host_resumes_dart	= true,
+ 	.s2r_rc_setup		= true,
++	.arm_axi2af_on_probe	= true,
+ };
+ 
+ /* T8132: the T602x layout, with ports set up again in the noirq resume after a deep sleep. */
+@@ -7613,6 +7614,40 @@ static int apple_pcie_host_init(struct platform_device *pdev, struct pci_host_br
+ 	return ret;
+ }
+ 
++/*
++ * Arm AXI2AF idle gating (+0x104/+0x108 bit 0) while the host exclusively owns
++ * the bridge before apple_pcie_host_init() enumerates any endpoint. Gate on
++ * both t6041_hw and apple,t6041 machine compatible so T6040 (which shares
++ * "apple,t6041-pcie") is never armed even if the boot loader injects an axi2af
++ * window. Post-sleep wake in t6041-sleep.c also re-applies tunables; cold boot
++ * relies on boot-loader tunables and arms the enable bits here.
++ */
++static bool apple_pcie_should_arm_axi2af(const struct hw_info *hw)
++{
++	return hw->arm_axi2af_on_probe && of_machine_is_compatible("apple,t6041");
++}
++
++static bool apple_pcie_arm_axi2af_gating(void __iomem *axi2af,
++					 resource_size_t size)
++{
++	u32 v0, v1;
++
++	if (!axi2af || size < APPLE_PCIE_AXI2AF_MIN_SIZE)
++		return false;
++
++	v0 = readl(axi2af + APPLE_PCIE_AXI2AF_EN0);
++	if (!(v0 & APPLE_PCIE_AXI2AF_EN_BIT))
++		writel(v0 | APPLE_PCIE_AXI2AF_EN_BIT,
++		       axi2af + APPLE_PCIE_AXI2AF_EN0);
++
++	v1 = readl(axi2af + APPLE_PCIE_AXI2AF_EN1);
++	if (!(v1 & APPLE_PCIE_AXI2AF_EN_BIT))
++		writel(v1 | APPLE_PCIE_AXI2AF_EN_BIT,
++		       axi2af + APPLE_PCIE_AXI2AF_EN1);
++
++	return true;
++}
++
+ static int apple_pcie_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -7733,6 +7768,9 @@ static int apple_pcie_probe(struct platform_device *pdev)
+ 			pcie->axi2af = devm_ioremap_resource(dev, axi_res);
+ 			if (IS_ERR(pcie->axi2af))
+ 				return PTR_ERR(pcie->axi2af);
++			if (apple_pcie_should_arm_axi2af(pcie->hw))
++				apple_pcie_arm_axi2af_gating(pcie->axi2af,
++							     resource_size(axi_res));
+ 		}
+ 	}
+ 	if (pcie->hw->tunneled) {
+diff --git a/drivers/pci/controller/pcie-apple-internal.h b/drivers/pci/controller/pcie-apple-internal.h
+index fd08d8eee4bb..a445f2b9eae3 100644
+--- a/drivers/pci/controller/pcie-apple-internal.h
++++ b/drivers/pci/controller/pcie-apple-internal.h
+@@ -158,6 +158,11 @@
+ #define PCIEC_INTR2AXI_CTRL		0x00080
+ #define   PCIEC_INTR2AXI_ENABLE		BIT(0)
+ 
++#define APPLE_PCIE_AXI2AF_EN0		0x104
++#define APPLE_PCIE_AXI2AF_EN1		0x108
++#define   APPLE_PCIE_AXI2AF_EN_BIT	BIT(0)
++#define APPLE_PCIE_AXI2AF_MIN_SIZE	(APPLE_PCIE_AXI2AF_EN1 + sizeof(u32))
++
+ /* T602x (M2-pro and co) */
+ #define PORT_T602X_MSIADDR	0x016c
+ #define PORT_T602X_MSIADDR_HI	0x0170
+@@ -282,6 +287,12 @@ struct hw_info {
+ 	bool host_resumes_dart;
+ 	/* The root ports' setup is kept at probe and written again after a sleep */
+ 	bool s2r_rc_setup;
++	/*
++	 * Arm AXI2AF idle fabric gating (+0x104/+0x108 bit 0) at host probe
++	 * before enumerating root ports so hardware auto-PM on ps_apcie_sys_gp
++	 * can clock-gate on cold boot prior to the first deep sleep.
++	 */
++	bool arm_axi2af_on_probe;
+ };
+ 
+ struct apple_pcie_pd {
+diff --git a/drivers/phy/apple/t6040-usb2.c b/drivers/phy/apple/t6040-usb2.c
+index d7f168d24e00..e39f564eecef 100644
+--- a/drivers/phy/apple/t6040-usb2.c
++++ b/drivers/phy/apple/t6040-usb2.c
+@@ -455,6 +455,7 @@ struct t6040_usb2_phy {
+ 	bool usb2_first;	/* USB2 was powered off: power it before the next reset release */
+ 	bool usb2_cold;		/* USB2 lost power with the SoC: the same, on any port */
+ 	bool usb2_early;	/* reset_deassert powered USB2 and power_on has not taken it over */
++	bool fixed_hub;		/* port drives an on-board fixed hub with no Type-C mux */
+ 
+ 	/* A sleep with the host kept, see apple_t6040_atcphy_sleep_prepare() */
+ 	bool sleep_armed;	/* taken on by the prepare, until the finish */
+@@ -711,6 +712,7 @@ static int t6040_usb2_off_locked(struct t6040_usb2_phy *tphy)
+ 	u32 ctl, mode, tune;
+ 
+ 	lockdep_assert_held(&tphy->lock);
++	KUNIT_STATIC_STUB_REDIRECT(t6040_usb2_off_locked, tphy);
+ 	tphy->shutdown_failed = true;
+ 
+ 	if (!(readl(tphy->usb2 + T6040_USB2_CTL) & T6040_USB2_CTL_PORT_RESET)) {
+@@ -753,6 +755,41 @@ static int t6040_usb2_off_locked(struct t6040_usb2_phy *tphy)
+ 	return 0;
+ }
+ 
++/* A USB2 PHY held in reset or in SIDDQ, as a power-off leaves it, does not run. */
++static bool t6040_usb2_ctl_off(u32 ctl)
++{
++	return ctl != U32_MAX && (ctl & (T6040_USB2_CTL_RESET | T6040_USB2_CTL_SIDDQ));
++}
++
++/*
++ * Power down an idle eUSB2 PHY that the boot loader left running. Skips PHYs
++ * that are actively powered, already in reset/SIDDQ, or in an unclocked bank
++ * so unused ports do not keep burning power in the always-on USB AON domain.
++ */
++static void t6040_usb2_idle_off_locked(struct t6040_usb2_phy *tphy)
++{
++	u32 ctl;
++	int ret;
++
++	lockdep_assert_held(&tphy->lock);
++	if (tphy->powered || tphy->shutdown_failed)
++		return;
++	ctl = readl(tphy->usb2 + T6040_USB2_CTL);
++	if (ctl == U32_MAX || t6040_usb2_ctl_off(ctl))
++		return;
++	ret = t6040_usb2_off_locked(tphy);
++	if (ret) {
++		dev_warn(tphy->dev, "failed to power off idle USB2 PHY: %d\n", ret);
++		/*
++		 * Do not let an opportunistic idle power-off failure disable
++		 * future starts; force the next reset release to re-run
++		 * t6040_usb2_on_locked(), which validates the PHY itself.
++		 */
++		tphy->shutdown_failed = false;
++	}
++	tphy->usb2_first = true;
++}
++
+ /* The wake of a sleep with the host kept has run, or won't: DP stops waiting for it. */
+ static void t6040_sleep_back_done(struct t6040_usb2_phy *tphy)
+ {
+@@ -3430,7 +3467,7 @@ static int t6040_usb3_probe(struct t6040_usb2_phy *tphy, struct platform_device
+ 		ret = devm_add_action_or_reset(dev, t6040_usb3_switch_unregister, sw);
+ 		if (ret)
+ 			return ret;
+-	} else if (t6040_usb3_fixed_hub(dev)) {
++	} else if (tphy->fixed_hub) {
+ 		/* Nothing ever sets it again: the lanes stay where the hub is. */
+ 		tphy->orientation = TYPEC_ORIENTATION_NORMAL;
+ 	} else {
+@@ -3575,6 +3612,13 @@ static int t6040_usb2_reset_assert(struct reset_controller_dev *rcdev,
+ 	/* A device start that failed before power_on also ends here: back to host mode. */
+ 	if (!tphy->powered)
+ 		tphy->mode = PHY_MODE_USB_HOST;
++	/*
++	 * DWC3 is safely held in reset: power off a bootloader-enabled eUSB2
++	 * PHY on unused Type-C ports. Fixed-hub ports start immediately after
++	 * probe and keep USB2 running until their first stop.
++	 */
++	if (!tphy->fixed_hub)
++		t6040_usb2_idle_off_locked(tphy);
+ 	if (tphy->dwc3_running) {
+ 		tphy->dwc3_running = false;
+ 		pm_runtime_put(tphy->dev);
+@@ -3593,22 +3637,17 @@ static int t6040_dwc3_start_allowed(const struct t6040_usb2_phy *tphy)
+ 	return tphy->cio_sleep ? -ENOLINK : 0;
+ }
+ 
+-/* A USB2 PHY held in reset or in SIDDQ, as a power-off leaves it, does not run. */
+-static bool t6040_usb2_ctl_off(u32 ctl)
+-{
+-	return ctl != U32_MAX && (ctl & (T6040_USB2_CTL_RESET | T6040_USB2_CTL_SIDDQ));
+-}
+-
+ /*
+  * The core's soft reset runs before dwc3_core_init() powers the PHY on, and
+- * it times out (-110) unless USB2 runs. The boot loader leaves USB2 running
+- * at boot; after a stop of the controller (which powered USB2 off) or a loss
+- * of SoC power nothing has powered it again. That holds on every port, in
+- * CIO or not: a USB3 or USB2 port whose partner dropped needs it as much as
+- * a USB4 port. @ctl_off covers a USB2 PHY that a stop before this driver was
+- * bound left off. Power it up in the mode dwc3-apple has selected before the
+- * release; the power_on that dwc3_core_init() makes after its soft reset
+- * then finds it powered. A start with USB2 running is unchanged.
++ * it times out (-110) unless USB2 runs. Fixed-hub ports keep the boot loader's
++ * running USB2 through probe, whereas Type-C ports power idle USB2 off on
++ * initial reset assert, and after a stop of the controller or a loss of SoC
++ * power nothing has powered it again. That holds on every port, in CIO or not:
++ * a USB3 or USB2 port whose partner dropped needs it as much as a USB4 port.
++ * @ctl_off covers a USB2 PHY that a stop before this driver was bound left
++ * off. Power it up in the mode dwc3-apple has selected before the release;
++ * the power_on that dwc3_core_init() makes after its soft reset then finds
++ * it powered. A start with USB2 already running (fixed-hub probe) is unchanged.
+  */
+ static bool t6040_usb2_needs_first(const struct t6040_usb2_phy *tphy, bool ctl_off)
+ {
+@@ -3716,6 +3755,22 @@ static int t6040_usb2_tunable(struct platform_device *pdev, const char *name,
+ 	return 0;
+ }
+ 
++static void t6040_usb2_power_down_unused(struct t6040_usb2_phy *tphy)
++{
++	int ret;
++
++	PM_RUNTIME_ACQUIRE(tphy->dev, pm);
++	ret = PM_RUNTIME_ACQUIRE_ERR(&pm);
++	if (ret) {
++		dev_warn(tphy->dev,
++			 "failed to resume PHY to power off unused USB2 block: %d\n", ret);
++		return;
++	}
++
++	guard(mutex)(&tphy->lock);
++	t6040_usb2_idle_off_locked(tphy);
++}
++
+ static int t6040_usb2_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -3774,6 +3829,8 @@ static int t6040_usb2_probe(struct platform_device *pdev)
+ 		return PTR_ERR(tphy->phy);
+ 	phy_set_drvdata(tphy->phy, tphy);
+ 
++	tphy->fixed_hub = t6040_usb3_fixed_hub(dev);
++
+ 	/*
+ 	 * The USB-C PHYs have a pipehandler and drive a dwc3 (reset provider);
+ 	 * the fixed HDMI DP PHY (atcphy3) has neither. Map it and register the
+@@ -3812,6 +3869,13 @@ static int t6040_usb2_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * A DP-only node (no pipehandler/dwc3) has no reset consumer to power
++	 * down the bootloader-enabled eUSB2 PHY block; power it off once here.
++	 */
++	if (!tphy->pipehandler)
++		t6040_usb2_power_down_unused(tphy);
++
+ 	provider = devm_of_phy_provider_register(dev, t6040_usb2_xlate);
+ 	if (IS_ERR(provider))
+ 		return PTR_ERR(provider);
+@@ -3970,7 +4034,11 @@ int apple_t6040_atcphy_sleep_enter(struct phy *usb2_phy)
+ 			"USB changed for the sleep (USB3 %d, PIPE %d, DP %d/%d, CIO %d, because:%s): refusing it\n",
+ 			tphy->usb3_up, tphy->pipe_switched, tphy->dp_alt, tphy->dp_up,
+ 			tphy->cio_up, why);
+-		tphy->sleep_ret = -EBUSY;
++		/*
++		 * Nothing was touched: leave sleep_ret alone (0 on the first
++		 * suspend, APPLE_ATCPHY_SLEEP_RESET on a dark-wake re-entry)
++		 * so the suspend unwind lets xHCI resume instead of halting it.
++		 */
+ 		return -EBUSY;
+ 	}
+ 
+diff --git a/drivers/pmdomain/apple/pmgr-pwrstate.c b/drivers/pmdomain/apple/pmgr-pwrstate.c
+index 7d83c9e981be..1aea95abb33b 100644
+--- a/drivers/pmdomain/apple/pmgr-pwrstate.c
++++ b/drivers/pmdomain/apple/pmgr-pwrstate.c
+@@ -126,6 +126,11 @@ struct apple_pmgr_ps {
+ 	u32 census_reg;
+ 	int census_ret;
+ 	struct list_head census_node;
++	/*
++	 * Exclusive reservation shared with attach_dev(), power_on(), and
++	 * late_initcall_sync() boot-CLKGATE cleanup under genpd.slock.
++	 */
++	bool boot_clkgate_claimed;
+ };
+ 
+ #define genpd_to_apple_pmgr_ps(_genpd) container_of(_genpd, struct apple_pmgr_ps, genpd)
+@@ -487,6 +492,9 @@ static int apple_pmgr_ps_power_on(struct generic_pm_domain *genpd)
+ 	struct apple_pmgr_ps *ps = genpd_to_apple_pmgr_ps(genpd);
+ 	int ret;
+ 
++	/* Reserve against late boot-CLKGATE cleanup (caller holds genpd.slock). */
++	ps->boot_clkgate_claimed = true;
++
+ 	/* Its coprocessor's firmware owns the state; Linux only holds a vote. */
+ 	if (ps->firmware_owned)
+ 		return 0;
+@@ -1198,13 +1206,15 @@ static void apple_pmgr_ps_probe_auto_enable(struct apple_pmgr_ps *ps)
+ }
+ 
+ /*
+- * Read-only census of domains the loader left clock gated (target and actual
+- * CLKGATE). It classifies, it never lowers: no cleanup writer exists, so the
+- * eligible set is empty whatever the census reports. A future writer needs an
+- * exclusive reservation shared with attach, a complete dependency inventory
+- * and a terminal hardware ACK (aurora-silicon/linux#4939 broke the J413 ISP by
+- * raising set4 at attach). The census uses probe's own state word read and the
+- * DT only: no MMIO and no genpd state at all.
++ * Census of domains the loader left clock gated (target and actual CLKGATE).
++ * Probe-time classification uses probe's own state word read and the DT only
++ * (no extra MMIO and no genpd state). On non-audited boards this stays
++ * read-only with eligible 0. On audited T6041 boards (J614c/J616c), a
++ * late_initcall_sync() writer lowers only allowlisted unused leaf domains
++ * whose parents are powered on and that have no attached or absent consumers,
++ * sharing an exclusive reservation with attach_dev()/power_on() and waiting
++ * for terminal hardware ACK (aurora-silicon/linux#4939 broke the J413 ISP by
++ * raising set4 at attach).
+  */
+ enum apple_pmgr_census {
+ 	APPLE_PMGR_CENSUS_CANDIDATE,
+@@ -1246,6 +1256,76 @@ static const char *const apple_pmgr_census_veto[] = {
+ #define APPLE_PMGR_CENSUS_HAS_CHILD	BIT(0)
+ #define APPLE_PMGR_CENSUS_MULTI		BIT(1)
+ 
++static bool boot_clkgate_cleanup = true;
++module_param(boot_clkgate_cleanup, bool, 0444);
++MODULE_PARM_DESC(boot_clkgate_cleanup,
++		 "Lower audited unused boot-CLKGATE domains to PWRGATE at late_initcall_sync");
++
++static bool apple_pmgr_pd_ignore_unused;
++static int __init apple_pmgr_pd_ignore_unused_setup(char *__unused)
++{
++	apple_pmgr_pd_ignore_unused = true;
++	return 0;
++}
++early_param("pd_ignore_unused", apple_pmgr_pd_ignore_unused_setup);
++
++/*
++ * Audited unused leaf boot-CLKGATE labels on J614c/J616c (at most 8 domains;
++ * pmgr_soc_ocla is vetoed and rom is disabled in DT).
++ */
++static const char *const apple_pmgr_boot_clkgate_allowlist[] = {
++	"fpwm1", "fpwm2", "i2c5", "i2c7",
++	"dpa0", "dpa4", "nub_spi0", "nub_ocla",
++};
++
++static bool apple_pmgr_ps_boot_clkgate_allowed(const char *name)
++{
++	return name &&
++	       match_string(apple_pmgr_boot_clkgate_allowlist,
++			    ARRAY_SIZE(apple_pmgr_boot_clkgate_allowlist),
++			    name) >= 0;
++}
++
++/*
++ * Restrict boot-CLKGATE lowering strictly to audited T6041 boards
++ * (J614c/J616c) and honor both pmgr_pwrstate.boot_clkgate_cleanup=0 and
++ * pd_ignore_unused. Other Apple Silicon boards stay read-only census with
++ * eligible 0.
++ */
++static bool apple_pmgr_boot_clkgate_cleanup_supported(void)
++{
++	return boot_clkgate_cleanup && !apple_pmgr_pd_ignore_unused &&
++	       (of_machine_is_compatible("apple,j616c") ||
++		of_machine_is_compatible("apple,j614c"));
++}
++
++static bool apple_pmgr_ps_word_is_clean_clkgate(u32 reg)
++{
++	return FIELD_GET(APPLE_PMGR_PS_TARGET, reg) == APPLE_PMGR_PS_CLKGATE &&
++	       FIELD_GET(APPLE_PMGR_PS_ACTUAL, reg) == APPLE_PMGR_PS_CLKGATE &&
++	       !(reg & (APPLE_PMGR_RESET | APPLE_PMGR_PS_RESET | APPLE_PMGR_BUSY |
++			APPLE_PMGR_DEV_DISABLE | APPLE_PMGR_AUTO_ENABLE |
++			APPLE_PMGR_PS_MIN));
++}
++
++/*
++ * Bookkeeping-only attach hook installed on audited SoCs: claims the domain
++ * under genpd.slock before genpd_add_device() increments device_count, with
++ * zero MMIO and zero power-on so ordered multi-domain consumers stay untouched.
++ */
++static int apple_pmgr_ps_attach_dev(struct generic_pm_domain *genpd,
++				    struct device *dev)
++{
++	struct apple_pmgr_ps *ps = genpd_to_apple_pmgr_ps(genpd);
++	unsigned long flags;
++
++	spin_lock_irqsave(&genpd->slock, flags);
++	ps->boot_clkgate_claimed = true;
++	spin_unlock_irqrestore(&genpd->slock, flags);
++
++	return 0;
++}
++
+ /*
+  * @nparents: its own power-domains count (-ENOENT if it has none);
+  * @refs: APPLE_PMGR_CENSUS_* flags from the nodes naming it.
+@@ -1339,11 +1419,200 @@ static enum apple_pmgr_census apple_pmgr_ps_census(const struct apple_pmgr_ps *p
+ 		apple_pmgr_ps_census_refs(ps));
+ }
+ 
++/*
++ * Return true if @ps has any absent fw_devlink consumer or any enabled DT
++ * consumer node referencing it, so late-loading drivers are never surprised.
++ */
++static bool apple_pmgr_ps_has_absent_consumer(const struct apple_pmgr_ps *ps)
++{
++	struct device_node *np;
++
++	if (ps->genpd.has_provider && ps->genpd.provider &&
++	    fw_devlink_count_absent_consumers(ps->genpd.provider) > 0)
++		return true;
++
++	if (!ps->dev->of_node)
++		return false;
++
++	for_each_node_with_property(np, "power-domains") {
++		struct of_phandle_iterator it;
++		int err;
++
++		if (of_property_present(np, "#power-domain-cells") ||
++		    !of_device_is_available(np))
++			continue;
++
++		of_for_each_phandle(&it, err, np, "power-domains", "#power-domain-cells", -1) {
++			if (it.node == ps->dev->of_node) {
++				of_node_put(it.node);
++				of_node_put(np);
++				return true;
++			}
++		}
++	}
++
++	return false;
++}
++
++/*
++ * Verify the single parent domain (if any) is IRQ-safe and powered on (genpd
++ * state ON and, for PMGR parents, hardware ACTUAL == ACTIVE with BUSY clear).
++ * Writing PWRGATE while a parent is off can latch bit 11 (BUSY) and stall deep
++ * sleep (e.g. dpa0/dpa4 under non-always-on ps_dpa_p).
++ *
++ * Caller holds ps->genpd.slock. On success, if the domain has a linked parent,
++ * returns with parent->slock held (child-then-parent, matching genpd's own lock
++ * order) and stores it in *locked_parent; caller must unlock it before
++ * releasing ps->genpd.slock.
++ */
++static bool apple_pmgr_ps_lock_parent_if_on(const struct apple_pmgr_ps *ps,
++					    struct generic_pm_domain **locked_parent)
++{
++	struct generic_pm_domain *parent = NULL;
++	struct gpd_link *link;
++
++	*locked_parent = NULL;
++
++	if (ps->dev->of_node &&
++	    of_count_phandle_with_args(ps->dev->of_node, "power-domains",
++				       "#power-domain-cells") > 0 &&
++	    (!ps->genpd.child_links.next || list_empty(&ps->genpd.child_links)))
++		return false;
++
++	if (!ps->genpd.child_links.next)
++		return true;
++
++	list_for_each_entry(link, &ps->genpd.child_links, child_node) {
++		if (!link->parent || parent)
++			return false;
++		parent = link->parent;
++	}
++
++	if (!parent)
++		return true;
++
++	if (!(parent->flags & GENPD_FLAG_IRQ_SAFE))
++		return false;
++
++	spin_lock_nested(&parent->slock, SINGLE_DEPTH_NESTING);
++	if (parent->status != GENPD_STATE_ON)
++		goto err_unlock;
++
++	if (parent->power_off == apple_pmgr_ps_power_off) {
++		struct apple_pmgr_ps *pps = genpd_to_apple_pmgr_ps(parent);
++		u32 preg = 0;
++
++		if (regmap_read(pps->regmap, pps->offset, &preg))
++			goto err_unlock;
++		if (FIELD_GET(APPLE_PMGR_PS_ACTUAL, preg) != APPLE_PMGR_PS_ACTIVE ||
++		    (preg & APPLE_PMGR_BUSY))
++			goto err_unlock;
++	}
++
++	*locked_parent = parent;
++	return true;
++
++err_unlock:
++	spin_unlock(&parent->slock);
++	return false;
++}
++
++static int apple_pmgr_ps_lower_boot_clkgate_one(struct apple_pmgr_ps *ps,
++						enum apple_pmgr_census census)
++{
++	struct generic_pm_domain *parent = NULL;
++	unsigned long flags;
++	u32 reg = 0, cur = 0;
++	int ret = 0;
++
++	if (census != APPLE_PMGR_CENSUS_CANDIDATE ||
++	    !apple_pmgr_ps_boot_clkgate_allowed(ps->genpd.name) ||
++	    apple_pmgr_ps_has_absent_consumer(ps))
++		return 0;
++
++	spin_lock_irqsave(&ps->genpd.slock, flags);
++	if (ps->boot_clkgate_claimed ||
++	    ps->genpd.status != GENPD_STATE_OFF ||
++	    ps->genpd.device_count != 0 ||
++	    (ps->genpd.parent_links.next && !list_empty(&ps->genpd.parent_links)) ||
++	    !apple_pmgr_ps_lock_parent_if_on(ps, &parent))
++		goto unlock;
++
++	ret = regmap_read(ps->regmap, ps->offset, &reg);
++	if (ret)
++		goto unlock;
++
++	if (!apple_pmgr_ps_word_is_clean_clkgate(reg)) {
++		ps->boot_clkgate_claimed = true;
++		goto unlock;
++	}
++
++	dev_info(ps->dev, "PS %s: lowering unused boot-CLKGATE (%#x) to PWRGATE\n",
++		 ps->genpd.name, reg);
++	ps->boot_clkgate_claimed = true;
++	reg &= ~(APPLE_PMGR_DEV_DISABLE | APPLE_PMGR_PS_RESET |
++		 APPLE_PMGR_AUTO_ENABLE | APPLE_PMGR_FLAGS | APPLE_PMGR_BUSY |
++		 APPLE_PMGR_PS_TARGET);
++	reg |= FIELD_PREP(APPLE_PMGR_PS_TARGET, APPLE_PMGR_PS_PWRGATE);
++
++	ret = regmap_write(ps->regmap, ps->offset, reg);
++	cur = reg;
++	if (!ret) {
++		ret = regmap_read_poll_timeout_atomic(ps->regmap, ps->offset, cur,
++						      FIELD_GET(APPLE_PMGR_PS_ACTUAL, cur) ==
++						      APPLE_PMGR_PS_PWRGATE &&
++						      !(cur & APPLE_PMGR_BUSY),
++						      1, APPLE_PMGR_PS_SET_TIMEOUT);
++	}
++	if (!ret)
++		ret = 1;
++unlock:
++	if (parent)
++		spin_unlock(&parent->slock);
++	spin_unlock_irqrestore(&ps->genpd.slock, flags);
++
++	if (ret < 0)
++		dev_warn(ps->dev,
++			 "PS %s: boot-clkgate lower to PWRGATE failed: %d (now: %#x)\n",
++			 ps->genpd.name, ret, cur);
++	return ret;
++}
++
++static int __init apple_pmgr_boot_clkgate_cleanup(void)
++{
++	unsigned int lowered = 0, failed = 0;
++	struct apple_pmgr_ps *ps;
++
++	if (!apple_pmgr_boot_clkgate_cleanup_supported())
++		return 0;
++
++	mutex_lock(&apple_pmgr_census_lock);
++	list_for_each_entry(ps, &apple_pmgr_census_list, census_node) {
++		enum apple_pmgr_census c = apple_pmgr_ps_census(ps);
++		int ret = apple_pmgr_ps_lower_boot_clkgate_one(ps, c);
++
++		if (ret > 0)
++			lowered++;
++		else if (ret < 0)
++			failed++;
++	}
++	mutex_unlock(&apple_pmgr_census_lock);
++
++	if (lowered || failed)
++		pr_info("apple-pmgr-pwrstate: lowered %u unused boot-CLKGATE domains to PWRGATE (%u failed)\n",
++			lowered, failed);
++
++	return 0;
++}
++late_initcall_sync(apple_pmgr_boot_clkgate_cleanup);
++
+ static int apple_pmgr_census_show(struct seq_file *m, void *v)
+ {
+ 	const char *board = "unknown", *sysfw = "unknown", *osfw = "unknown";
+ 	struct list_head *domains = m->private;
+ 	unsigned int count[APPLE_PMGR_CENSUS_COUNT] = {};
++	unsigned int eligible = 0;
++	bool cleanup_on = apple_pmgr_boot_clkgate_cleanup_supported();
+ 	struct apple_pmgr_ps *ps;
+ 	int i;
+ 
+@@ -1351,12 +1620,19 @@ static int apple_pmgr_census_show(struct seq_file *m, void *v)
+ 	of_property_read_string(of_chosen, "asahi,system-fw-version", &sysfw);
+ 	of_property_read_string(of_chosen, "asahi,os-fw-version", &osfw);
+ 	seq_printf(m, "# board %s system-fw %s os-fw %s\n", board, sysfw, osfw);
+-	seq_puts(m, "# probe-time state words; read-only, no cleanup writer: eligible 0\n");
++	if (cleanup_on)
++		seq_puts(m, "# probe-time state words; audited late boot-CLKGATE cleanup enabled\n");
++	else
++		seq_puts(m, "# probe-time state words; read-only, no cleanup writer: eligible 0\n");
+ 	mutex_lock(&apple_pmgr_census_lock);
+ 	list_for_each_entry(ps, domains, census_node) {
+ 		enum apple_pmgr_census c = apple_pmgr_ps_census(ps);
+ 
+ 		count[c]++;
++		if (cleanup_on && c == APPLE_PMGR_CENSUS_CANDIDATE &&
++		    apple_pmgr_ps_boot_clkgate_allowed(ps->genpd.name) &&
++		    !apple_pmgr_ps_has_absent_consumer(ps))
++			eligible++;
+ 		seq_printf(m, "%pOF policy-floor=%u %s %s %#x ", ps->dev->of_node, ps->min_state,
+ 			   dev_name(ps->dev), ps->genpd.name, ps->offset);
+ 		if (ps->census_ret)
+@@ -1368,7 +1644,7 @@ static int apple_pmgr_census_show(struct seq_file *m, void *v)
+ 	mutex_unlock(&apple_pmgr_census_lock);
+ 	for (i = 0; i < APPLE_PMGR_CENSUS_COUNT; i++)
+ 		seq_printf(m, "# %s: %u\n", apple_pmgr_census_names[i], count[i]);
+-	seq_puts(m, "# eligible: 0\n");
++	seq_printf(m, "# eligible: %u\n", eligible);
+ 	return 0;
+ }
+ DEFINE_SHOW_ATTRIBUTE(apple_pmgr_census);
+@@ -1461,6 +1737,9 @@ static int apple_pmgr_ps_probe_with_regmap(struct platform_device *pdev,
+ 	ps->genpd.name = name;
+ 	ps->genpd.power_on = apple_pmgr_ps_power_on;
+ 	ps->genpd.power_off = apple_pmgr_ps_power_off;
++	if (apple_pmgr_boot_clkgate_cleanup_supported() &&
++	    apple_pmgr_ps_boot_clkgate_allowed(name))
++		ps->genpd.attach_dev = apple_pmgr_ps_attach_dev;
+ 
+ 	/*
+ 	 * Firmware retains control of this domain across the handoff. Its state
+diff --git a/drivers/soc/apple/clpc.c b/drivers/soc/apple/clpc.c
+index 2540749a1926..19652145a90f 100644
+--- a/drivers/soc/apple/clpc.c
++++ b/drivers/soc/apple/clpc.c
+@@ -82,6 +82,21 @@ enum apple_clpc_rail {
+ #define APPLE_CLPC_IDLE_WOKEN	2
+ /* Time a rail keeps its last request after demand stops */
+ #define APPLE_CLPC_HOLD_MS	32
++/*
++ * Stepped decay parameters for SoCs with @stepped_hold enabled (T6041):
++ * after demand stops for non-peak CPU demand (q <= 2 brief bursts or
++ * low-capacity E-clusters), hold flat for APPLE_CLPC_HOLD_INITIAL_MS (12 ms,
++ * exceeding a single 120 Hz 8.33 ms frame to prevent inter-frame dips and
++ * PMP churn), then step down by one rail state every APPLE_CLPC_HOLD_STEP_MS
++ * (8 ms) until zero or APPLE_CLPC_HOLD_MS. Top-quartile P-cluster bursts
++ * (q == 3), sustained upper-half P-cluster load (APPLE_CLPC_HEAVY_STREAK
++ * busy samples, decaying via halving on dips with hysteresis down to
++ * APPLE_CLPC_HEAVY_STREAK / 2), GPU, and ANE keep the full
++ * APPLE_CLPC_HOLD_MS flat hold.
++ */
++#define APPLE_CLPC_HOLD_INITIAL_MS	12
++#define APPLE_CLPC_HOLD_STEP_MS		8
++#define APPLE_CLPC_HEAVY_STREAK		(APPLE_CLPC_HOLD_MS / APPLE_CLPC_SAMPLE_MS)
+ /*
+  * Time the GPU floor stays released after the PMP last limited the DCS. Under
+  * sustained heavy rendering the PMP limits the DCS again well within this, so
+@@ -166,7 +181,10 @@ enum apple_clpc_rail {
+  * @rail: PMC rail of the DCS and of the fabric
+  * @sustain: consecutive busy samples before a cluster in the lower half of
+  *	its range, or in the low-power profile, requests a state; 0 or 1 for
+- *	the first. A cluster in the upper half asks on its first busy sample.
++ *	the first. Outside the low-power profile, a cluster not covered by
++ *	@e_cluster_max_capacity asks after two consecutive busy samples in the
++ *	third quartile (50-74%) and on its first busy sample in the top quartile
++ *	(75-100%).
+  * @map: state of each rail for a busy cluster below 25, 50, 75 and 100
+  *	percent of its maximum frequency
+  * @e_cluster_max_capacity: opt-in upper bound on DT capacity-dmips-mhz for
+@@ -217,6 +235,13 @@ enum apple_clpc_rail {
+  * @low_power_mw: power (the SMC reading of apple,power-key-id, PHPC by
+  *	default) the low-power profile holds the CPU clusters (and, with
+  *	apple,low-power-gpu-cap, the GPU) to; 0 for none
++ * @stepped_hold: step non-peak CPU votes down after APPLE_CLPC_HOLD_INITIAL_MS
++ *	instead of holding flat for APPLE_CLPC_HOLD_MS
++ * @min_freq_q0: treat a cluster running at or below its hardware minimum
++ *	frequency as quartile 0 when not capped to that minimum by policy->max
++ * @sustained_q2_dcs: optional DCS floor promoted for sustained quartile-2
++ *	P-cluster load once @heavy_streak reaches APPLE_CLPC_HEAVY_STREAK
++ *	(0 for none)
+  */
+ struct apple_clpc_hw {
+ 	unsigned int rail[APPLE_CLPC_RAILS];
+@@ -242,6 +267,9 @@ struct apple_clpc_hw {
+ 	bool idle_on_time;
+ 	unsigned int low_power_khz;
+ 	unsigned int low_power_mw;
++	bool stepped_hold;
++	bool min_freq_q0;
++	u8 sustained_q2_dcs;
+ };
+ 
+ struct apple_clpc_cluster {
+@@ -264,6 +292,9 @@ struct apple_clpc_cluster {
+ 	unsigned int slow_busy_khz;
+ 	unsigned int sustained_min_khz;
+ 	unsigned int streak;
++	unsigned int heavy_streak;
++	bool sustained;
++	bool full_hold;
+ 	unsigned int level;
+ 	unsigned int request[APPLE_CLPC_RAILS];
+ 	/* The platform profile's frequency ceiling (0 for none) and its top */
+@@ -274,7 +305,10 @@ struct apple_clpc_cluster {
+ 
+ struct apple_clpc_vote {
+ 	unsigned int state;
++	unsigned int peak;
+ 	unsigned long last_demand;
++	unsigned long full_hold_until;
++	bool full_hold;
+ };
+ 
+ struct apple_clpc_ane;
+@@ -1268,19 +1302,44 @@ static void apple_clpc_cluster_step(const struct apple_clpc *clpc,
+ 	q = min_t(unsigned int, level / (100 / APPLE_CLPC_LEVELS),
+ 		  APPLE_CLPC_LEVELS - 1);
+ 	/*
+-	 * cpufreq takes a P-cluster to the upper half of its range for a burst,
+-	 * not for background wakeups: such a cluster asks on its first busy
+-	 * sample. Lower clocks, low-capacity E-clusters, and the low-power
+-	 * profile keep the sustain streak.
++	 * cpufreq takes a P-cluster to the top quartile of its range for a
++	 * heavy burst, not for background wakeups: such a cluster asks on its
++	 * first busy sample. The third quartile (50-74%) still sees brief
++	 * mid-clock wakes that would otherwise hold the rails for HOLD_MS, so
++	 * require two consecutive busy samples (8 ms) there. Lower clocks,
++	 * low-capacity E-clusters, and the low-power profile keep the full
++	 * sustain streak.
+ 	 */
+ 	if (q >= APPLE_CLPC_LEVELS / 2 && !READ_ONCE(clpc->low_power)) {
+ 		if (!low_cap)
+-			sustain = min(sustain, 1U);
++			sustain = min(sustain,
++				      q == APPLE_CLPC_LEVELS - 1 ? 1U : 2U);
+ 	}
+-	if (busy < APPLE_CLPC_BUSY_PCT)
++	if (busy < APPLE_CLPC_BUSY_PCT) {
+ 		cl->streak = 0;
+-	else if (cl->streak < clpc->hw->sustain)
+-		cl->streak++;
++		cl->heavy_streak >>= 1;
++	} else {
++		if (cl->streak < clpc->hw->sustain)
++			cl->streak++;
++		if (q >= APPLE_CLPC_LEVELS / 2 && !low_cap) {
++			if (cl->heavy_streak < APPLE_CLPC_HEAVY_STREAK)
++				cl->heavy_streak++;
++		} else {
++			cl->heavy_streak >>= 1;
++		}
++	}
++	if (low_cap)
++		cl->sustained = false;
++	else if (cl->heavy_streak >= APPLE_CLPC_HEAVY_STREAK)
++		cl->sustained = true;
++	else if (cl->heavy_streak < APPLE_CLPC_HEAVY_STREAK / 2)
++		cl->sustained = false;
++
++	cl->full_hold = busy >= APPLE_CLPC_BUSY_PCT && cl->streak >= sustain &&
++			(!clpc->hw->stepped_hold ||
++			 (!low_cap &&
++			  (q == APPLE_CLPC_LEVELS - 1 ||
++			   (q >= APPLE_CLPC_LEVELS / 2 && cl->sustained))));
+ 	for (rail = 0; rail < APPLE_CLPC_RAILS; rail++) {
+ 		unsigned int state;
+ 
+@@ -1291,10 +1350,29 @@ static void apple_clpc_cluster_step(const struct apple_clpc *clpc,
+ 		state = low_cap ? min_t(unsigned int, low_cap_map[rail][q],
+ 					clpc->hw->map[rail][q]) :
+ 				  apple_clpc_cpu_state(clpc, rail, q);
++		if (!low_cap && rail == APPLE_CLPC_DCS &&
++		    q == APPLE_CLPC_LEVELS / 2 && cl->sustained &&
++		    clpc->hw->sustained_q2_dcs)
++			state = max_t(unsigned int, state,
++				      clpc->hw->sustained_q2_dcs);
+ 		cl->request[rail] = state;
+ 	}
+ }
+ 
++static unsigned int apple_clpc_cluster_level(const struct apple_clpc_hw *hw,
++					     unsigned int cur,
++					     unsigned int min_freq,
++					     unsigned int policy_max,
++					     unsigned int max_freq)
++{
++	if (!max_freq)
++		return 0;
++	if (hw->min_freq_q0 && cur <= min_freq &&
++	    min_freq < policy_max && min_freq < max_freq)
++		return 0;
++	return cur * 100 / max_freq;
++}
++
+ static void apple_clpc_sample_cluster(struct apple_clpc *clpc,
+ 				      struct apple_clpc_cluster *cl)
+ {
+@@ -1306,8 +1384,12 @@ static void apple_clpc_sample_cluster(struct apple_clpc *clpc,
+ 	policy = apple_clpc_cluster_policy_get(cl);
+ 	if (policy) {
+ 		down_read(&policy->rwsem);
+-		if (!policy_is_inactive(policy) && policy->cpuinfo.max_freq)
+-			level = READ_ONCE(policy->cur) * 100 / policy->cpuinfo.max_freq;
++		if (!policy_is_inactive(policy))
++			level = apple_clpc_cluster_level(clpc->hw,
++							 READ_ONCE(policy->cur),
++							 policy->cpuinfo.min_freq,
++							 policy->max,
++							 policy->cpuinfo.max_freq);
+ 		up_read(&policy->rwsem);
+ 		cpufreq_cpu_put(policy);
+ 	}
+@@ -1316,14 +1398,49 @@ static void apple_clpc_sample_cluster(struct apple_clpc *clpc,
+ }
+ 
+ static unsigned int apple_clpc_vote(struct apple_clpc_vote *vote,
+-				    unsigned int demand, unsigned long now)
++				    unsigned int demand, unsigned long now,
++				    bool full_hold)
+ {
++	unsigned long hold = msecs_to_jiffies(APPLE_CLPC_HOLD_MS);
++
+ 	if (demand) {
+ 		vote->last_demand = now;
+ 		vote->state = demand;
+-	} else if (time_after_eq(now, vote->last_demand +
+-					      msecs_to_jiffies(APPLE_CLPC_HOLD_MS))) {
++		vote->peak = demand;
++		if (full_hold) {
++			vote->full_hold = true;
++			vote->full_hold_until = now + hold;
++		} else if (vote->full_hold &&
++			   time_after_eq(now, vote->full_hold_until)) {
++			vote->full_hold = false;
++		}
++	} else if (time_after_eq(now, vote->last_demand + hold)) {
+ 		vote->state = 0;
++		vote->peak = 0;
++		vote->full_hold = false;
++	} else {
++		unsigned long initial = max_t(unsigned long,
++					      msecs_to_jiffies(APPLE_CLPC_HOLD_INITIAL_MS),
++					      1);
++
++		if (vote->full_hold &&
++		    time_after_eq(now, vote->full_hold_until))
++			vote->full_hold = false;
++		if (!vote->full_hold && vote->peak &&
++		    time_after_eq(now, vote->last_demand + initial)) {
++			unsigned long step = max_t(unsigned long,
++						   msecs_to_jiffies(APPLE_CLPC_HOLD_STEP_MS),
++						   1);
++			unsigned long steps =
++				1 + (now - (vote->last_demand + initial)) / step;
++
++			if (steps >= vote->peak) {
++				vote->state = 0;
++				vote->peak = 0;
++			} else {
++				vote->state = vote->peak - steps;
++			}
++		}
+ 	}
+ 
+ 	return vote->state;
+@@ -3392,17 +3509,27 @@ static void apple_clpc_sample(struct apple_clpc *clpc)
+ 	}
+ 
+ 	if (clpc->has_pmc) {
++		unsigned int cpu_demand[APPLE_CLPC_RAILS] = {};
++		bool full_hold[APPLE_CLPC_RAILS] = {};
++
+ 		for (i = 0; i < clpc->nr_clusters; i++) {
+ 			struct apple_clpc_cluster *cl = &clpc->clusters[i];
+ 
+ 			apple_clpc_sample_cluster(clpc, cl);
+ 			/* A busy cluster may ask on a later sample. */
+ 			ramping |= cl->busy >= APPLE_CLPC_BUSY_PCT;
+-			for (rail = 0; rail < APPLE_CLPC_RAILS; rail++)
+-				demand[rail] = max(demand[rail], cl->request[rail]);
++			for (rail = 0; rail < APPLE_CLPC_RAILS; rail++) {
++				if (cl->request[rail] > cpu_demand[rail]) {
++					cpu_demand[rail] = cl->request[rail];
++					full_hold[rail] = cl->full_hold;
++				} else if (cl->request[rail] &&
++					   cl->request[rail] == cpu_demand[rail]) {
++					full_hold[rail] |= cl->full_hold;
++				}
++			}
+ 		}
+ 		for (rail = 0; rail < APPLE_CLPC_RAILS; rail++)
+-			if (demand[rail])
++			if (cpu_demand[rail])
+ 				reason |= APPLE_CLPC_REASON_CPU;
+ 		if (apple_clpc_gpu_input_demand(clpc->hw, clpc->gpu, demand))
+ 			reason |= APPLE_CLPC_REASON_HOST_GPU;
+@@ -3445,9 +3572,15 @@ static void apple_clpc_sample(struct apple_clpc *clpc)
+ 			}
+ 		}
+ 
+-		for (rail = 0; rail < APPLE_CLPC_RAILS; rail++)
+-			state[rail] = apple_clpc_vote(&clpc->vote[rail], demand[rail],
+-						      now);
++		for (rail = 0; rail < APPLE_CLPC_RAILS; rail++) {
++			if (demand[rail] && demand[rail] >= cpu_demand[rail])
++				full_hold[rail] = true;
++			demand[rail] = max(demand[rail], cpu_demand[rail]);
++			state[rail] = apple_clpc_vote(&clpc->vote[rail],
++						      demand[rail], now,
++						      full_hold[rail] ||
++						      !clpc->hw->stepped_hold);
++		}
+ 
+ 		floor = apple_clpc_floor(clpc, state);
+ 		for (rail = 0; rail < APPLE_CLPC_RAILS; rail++)
+@@ -3822,7 +3955,7 @@ static void apple_clpc_halt(struct apple_clpc *clpc)
+ 	apple_clpc_cpg_keepalive_set(clpc, false, true);
+ 	clpc->cpg_keepalive_synced = false;
+ 	for (rail = 0; rail < APPLE_CLPC_RAILS; rail++)
+-		clpc->vote[rail].state = 0;
++		memset(&clpc->vote[rail], 0, sizeof(clpc->vote[rail]));
+ 	mutex_lock(&clpc->qos_lock);
+ 	if (clpc->ane_qos_khz && freq_qos_request_active(&clpc->ane_qos) &&
+ 	    freq_qos_update_request(&clpc->ane_qos, FREQ_QOS_MIN_DEFAULT_VALUE) >= 0)
+@@ -4968,7 +5101,8 @@ static const struct apple_clpc_hw apple_clpc_hw_t8140 = {
+  * A cluster below half of its range requests only after three busy samples
+  * in a row (12 ms). At idle a single busy sample raised the floor about 60 %
+  * of the time, from short bursts of background work; three in a row bring
+- * that to about 11 %. A cluster in the upper half asks on its first sample.
++ * that to about 11 %. A P-cluster asks after two busy samples in the third
++ * quartile and on its first in the top quartile.
+  * GPU demand bypasses the CPU streak and uses the board DT busy-share memory
+  * states where present, or the qualified DCS 5 / fabric 2 states otherwise,
+  * until publication/in-flight demand ends and HOLD_MS expires. GFX supplier
+@@ -5011,8 +5145,16 @@ static const struct apple_clpc_hw apple_clpc_hw_t6040 = {
+  * fabric 2 to ~297 GB/s. Step the CPU memory floor by frequency quartile and
+  * require three busy samples in a row (12 ms) below half of a cluster's
+  * range, matching T6040/T8132/T8142, so brief background wakeups and
+- * low-clocked E-core bursts do not lift DCS/SOC to their top states;
+- * top-quartile CPU work still requests DCS 5 / fabric 3.
++ * low-clocked E-core bursts do not lift DCS/SOC to their top states; keep
++ * quartile 0 (including idle/min_freq clusters) at DCS 0 / fabric 0 and
++ * quartile 1 at DCS 1 / fabric 0, and step brief quartile 2 bursts through
++ * DCS 3 instead of skipping directly to DCS 4 so 120 Hz scrolling and
++ * mid-clock interactive load avoid high 24-channel LPDDR5X/fabric overhead,
++ * while promoting sustained quartile 2 P-cluster load (e.g. Low Power mode or
++ * thermally limited all-core work) to DCS 4 and preserving DCS 5 / fabric 3
++ * for top-quartile CPU work. Enable stepped_hold so brief q <= 2 and E-cluster
++ * votes hold flat for 12 ms (> one 120 Hz frame) before stepping down by one
++ * state every 8 ms.
+  *
+  * G17 GPU demand uses the same host publication/idle input as T6040 and
+  * holds DCS 5 / fabric 3 while GPU work is in flight (~230 GB/s vs ~43 GB/s
+@@ -5030,8 +5172,8 @@ static const struct apple_clpc_hw apple_clpc_hw_t6040 = {
+ static const struct apple_clpc_hw apple_clpc_hw_t6041 = {
+ 	.rail = { [APPLE_CLPC_DCS] = 0, [APPLE_CLPC_SOC] = 1 },
+ 	.map = {
+-		[APPLE_CLPC_DCS] = { 1, 2, 4, 5 },
+-		[APPLE_CLPC_SOC] = { 0, 1, 2, 3 },
++		[APPLE_CLPC_DCS] = { 0, 1, 3, 5 },
++		[APPLE_CLPC_SOC] = { 0, 0, 2, 3 },
+ 	},
+ 	.e_cluster_max_capacity = 700,
+ 	.sustain = 3,
+@@ -5040,6 +5182,9 @@ static const struct apple_clpc_hw apple_clpc_hw_t6041 = {
+ 	.ane = { [APPLE_CLPC_DCS] = 5, [APPLE_CLPC_SOC] = 3 },
+ 	.idle_on_time = true,
+ 	.low_power_khz = 2808000,
++	.stepped_hold = true,
++	.min_freq_q0 = true,
++	.sustained_q2_dcs = 4,
+ };
+ 
+ /*
+@@ -5142,9 +5287,10 @@ static const struct apple_clpc_hw apple_clpc_hw_t8152 = {
+  * T6050 (M5 Pro/Max): DCS states 0-6 on rail 0, fabric states 0-3 on rail 1.
+  * The boot loader enables no agent on either rail, so without this floor
+  * the DRAM controller and the fabric stay at state 0: CPU memcpy caps at
+- * about 34 GB/s on the M5 Pro. A busy cluster in the upper half of its range
+- * asks for DCS 5 and fabric 2 on its first busy sample; the lower half needs
+- * three in a row (12 ms), as on T6040. macOS's CLPC votes from memory stalls instead, which
++ * about 34 GB/s on the M5 Pro. A busy cluster asks for DCS 5 and fabric 2 on
++ * its first busy sample in the top quartile and after two in a row (8 ms) in
++ * the third quartile; the lower half needs three in a row (12 ms), as on
++ * T6040. macOS's CLPC votes from memory stalls instead, which
+  * this driver doesn't see (J714sAP, 26A428: no vote for one CPU-bound thread,
+  * DCS 6 and fabric 2 for memcpy); DCS 5 and fabric 2 keep pointer chasing at
+  * 110 ns against 300 ns at state 0. Without a DT GPU busy-share ladder, the
+diff --git a/drivers/thunderbolt/ctl.c b/drivers/thunderbolt/ctl.c
+index 04b5695f0ee7..00da9928cee4 100644
+--- a/drivers/thunderbolt/ctl.c
++++ b/drivers/thunderbolt/ctl.c
+@@ -340,37 +340,6 @@ static bool tb_cfg_request_is_canceled(struct tb_cfg_request *req)
+ 	return test_bit(TB_CFG_REQUEST_CANCELED, &req->flags);
+ }
+ 
+-static void tb_cfg_request_dequeue(struct tb_cfg_request *req)
+-{
+-	struct tb_ctl *ctl = req->ctl;
+-
+-	guard(mutex)(&ctl->request_queue_lock);
+-	if (tb_cfg_request_is_active(req)) {
+-		list_del_init(&req->list);
+-		clear_bit(TB_CFG_REQUEST_ACTIVE, &req->flags);
+-		tb_cfg_request_put(req);
+-	}
+-}
+-
+-static struct tb_cfg_request *
+-tb_cfg_request_find(struct tb_ctl *ctl, struct ctl_pkg *pkg)
+-{
+-	struct tb_cfg_request *req = NULL, *iter;
+-
+-	mutex_lock(&pkg->ctl->request_queue_lock);
+-	list_for_each_entry(iter, &pkg->ctl->request_queue, list) {
+-		tb_cfg_request_get(iter);
+-		if (!tb_cfg_request_is_canceled(iter) && iter->match(iter, pkg)) {
+-			req = iter;
+-			break;
+-		}
+-		tb_cfg_request_put(iter);
+-	}
+-	mutex_unlock(&pkg->ctl->request_queue_lock);
+-
+-	return req;
+-}
+-
+ /* utility functions */
+ 
+ 
+@@ -641,6 +610,7 @@ static void tb_ctl_rx_callback(struct tb_ring *ring, struct ring_frame *frame,
+ {
+ 	struct ctl_pkg *pkg = container_of(frame, typeof(*pkg), frame);
+ 	struct tb_cfg_request *req;
++	bool matched = false;
+ 	__be32 crc32;
+ 
+ 	if (canceled)
+@@ -710,25 +680,32 @@ static void tb_ctl_rx_callback(struct tb_ring *ring, struct ring_frame *frame,
+ 	}
+ 
+ 	/*
+-	 * The received packet will be processed only if there is an
+-	 * active request and that the packet is what is expected. This
+-	 * prevents packets such as replies coming after timeout has
+-	 * triggered from messing with the active requests.
++	 * Keep request_queue_lock across match, copy, and dequeue so a
++	 * completed request is removed before a duplicate or error frame can
++	 * match it again and write into a returned caller's response buffer.
+ 	 */
+-	req = tb_cfg_request_find(pkg->ctl, pkg);
+-
+-	trace_tb_rx(pkg->ctl->index, frame->eof, pkg->buffer, frame->size, !req);
+-	tb_cfr_add(pkg->ctl, TB_CFR_RX, frame->eof, pkg->buffer, frame->size);
+-
+-	if (req) {
+-		scoped_guard(mutex, &pkg->ctl->request_queue_lock) {
+-			if (!tb_cfg_request_is_canceled(req) &&
+-			    req->copy(req, pkg))
+-				schedule_work(&req->work);
++	scoped_guard(mutex, &pkg->ctl->request_queue_lock) {
++		list_for_each_entry(req, &pkg->ctl->request_queue, list) {
++			if (tb_cfg_request_is_canceled(req) ||
++			    !req->match(req, pkg))
++				continue;
++
++			matched = true;
++			if (req->copy(req, pkg)) {
++				list_del_init(&req->list);
++				clear_bit(TB_CFG_REQUEST_ACTIVE, &req->flags);
++				/* Transfer the queue's kref to req->work. */
++				if (!schedule_work(&req->work))
++					tb_cfg_request_put(req);
++			}
++			break;
+ 		}
+-		tb_cfg_request_put(req);
+ 	}
+ 
++	trace_tb_rx(pkg->ctl->index, frame->eof, pkg->buffer, frame->size,
++		    !matched);
++	tb_cfr_add(pkg->ctl, TB_CFR_RX, frame->eof, pkg->buffer, frame->size);
++
+ rx:
+ 	tb_ctl_rx_submit(pkg);
+ }
+@@ -740,7 +717,7 @@ static void tb_cfg_request_work(struct work_struct *work)
+ 	if (!tb_cfg_request_is_canceled(req))
+ 		req->callback(req->callback_data);
+ 
+-	tb_cfg_request_dequeue(req);
++	tb_cfg_request_put(req);
+ }
+ 
+ /**
+@@ -766,6 +743,25 @@ int tb_cfg_request(struct tb_ctl *ctl, struct tb_cfg_request *req,
+ 	INIT_WORK(&req->work, tb_cfg_request_work);
+ 	INIT_LIST_HEAD(&req->list);
+ 
++	if (!req->response) {
++		scoped_guard(mutex, &ctl->request_queue_lock) {
++			if (!ctl->running)
++				return -ENOTCONN;
++			req->ctl = ctl;
++		}
++
++		ret = tb_ctl_tx(ctl, req->request, req->request_size,
++				req->request_type);
++		if (ret)
++			return ret;
++
++		tb_cfg_request_get(req);
++		if (!schedule_work(&req->work))
++			tb_cfg_request_put(req);
++
++		return 0;
++	}
++
+ 	ret = tb_cfg_request_enqueue(ctl, req);
+ 	if (ret)
+ 		return ret;
+@@ -773,15 +769,12 @@ int tb_cfg_request(struct tb_ctl *ctl, struct tb_cfg_request *req,
+ 	ret = tb_ctl_tx(ctl, req->request, req->request_size,
+ 			req->request_type);
+ 	if (ret)
+-		goto err_dequeue;
+-
+-	if (!req->response)
+-		schedule_work(&req->work);
++		goto err_cancel;
+ 
+ 	return 0;
+ 
+-err_dequeue:
+-	tb_cfg_request_dequeue(req);
++err_cancel:
++	tb_cfg_request_cancel(req, ret);
+ 	return ret;
+ }
+ 
+@@ -795,10 +788,18 @@ int tb_cfg_request(struct tb_ctl *ctl, struct tb_cfg_request *req,
+  */
+ void tb_cfg_request_cancel(struct tb_cfg_request *req, int err)
+ {
+-	scoped_guard(mutex, &req->ctl->request_queue_lock)
++	struct tb_ctl *ctl = req->ctl;
++
++	scoped_guard(mutex, &ctl->request_queue_lock) {
+ 		set_bit(TB_CFG_REQUEST_CANCELED, &req->flags);
+-	cancel_work_sync(&req->work);
+-	tb_cfg_request_dequeue(req);
++		if (tb_cfg_request_is_active(req)) {
++			list_del_init(&req->list);
++			clear_bit(TB_CFG_REQUEST_ACTIVE, &req->flags);
++			tb_cfg_request_put(req);
++		}
++	}
++	if (cancel_work_sync(&req->work))
++		tb_cfg_request_put(req);
+ 	req->result.err = err;
+ }
+ 
+@@ -1678,6 +1679,8 @@ static void tb_ctl_test_drain_requests_clears_active_and_krefs(struct kunit *tes
+ 
+ 	KUNIT_ASSERT_EQ(test, tb_cfg_request_enqueue(ctl, r1), 0);
+ 	KUNIT_ASSERT_EQ(test, tb_cfg_request_enqueue(ctl, r2), 0);
++	INIT_WORK(&r1->work, tb_cfg_request_work);
++	INIT_WORK(&r2->work, tb_cfg_request_work);
+ 	KUNIT_EXPECT_EQ(test, kref_read(&r1->kref), 2U);
+ 	KUNIT_EXPECT_EQ(test, kref_read(&r2->kref), 2U);
+ 
+@@ -1690,9 +1693,9 @@ static void tb_ctl_test_drain_requests_clears_active_and_krefs(struct kunit *tes
+ 	KUNIT_EXPECT_EQ(test, kref_read(&r1->kref), 1U);
+ 	KUNIT_EXPECT_EQ(test, kref_read(&r2->kref), 1U);
+ 
+-	/* Subsequent dequeue on drained requests must be a safe no-op. */
+-	tb_cfg_request_dequeue(r1);
+-	tb_cfg_request_dequeue(r2);
++	/* Subsequent cancel on drained requests must not double-put krefs. */
++	tb_cfg_request_cancel(r1, -ETIMEDOUT);
++	tb_cfg_request_cancel(r2, -ETIMEDOUT);
+ 	KUNIT_EXPECT_EQ(test, kref_read(&r1->kref), 1U);
+ 	KUNIT_EXPECT_EQ(test, kref_read(&r2->kref), 1U);
+ 
+@@ -1700,11 +1703,167 @@ static void tb_ctl_test_drain_requests_clears_active_and_krefs(struct kunit *tes
+ 	tb_cfg_request_put(r2);
+ }
+ 
++struct tb_ctl_test_req_state {
++	unsigned int copy_calls;
++	unsigned int cb_calls;
++	struct completion done;
++};
++
++static bool tb_ctl_test_match_all(const struct tb_cfg_request *req,
++				  const struct ctl_pkg *pkg)
++{
++	return true;
++}
++
++static bool tb_ctl_test_copy_once(struct tb_cfg_request *req,
++				  const struct ctl_pkg *pkg)
++{
++	struct tb_ctl_test_req_state *st = req->response;
++
++	st->copy_calls++;
++	return true;
++}
++
++static void tb_ctl_test_done_cb(void *data)
++{
++	struct tb_ctl_test_req_state *st = data;
++
++	st->cb_calls++;
++	complete(&st->done);
++}
++
++static void tb_ctl_test_put_self_cb(void *data)
++{
++	struct tb_cfg_request *req = data;
++
++	/* Drop caller's kref inside callback; work must still own its kref. */
++	tb_cfg_request_put(req);
++}
++
++static void tb_ctl_test_rx_dequeues_before_duplicate(struct kunit *test)
++{
++	struct device *dev = kunit_device_register(test, "tb_ctl_rx_test");
++	struct tb_ctl_test_req_state st = {};
++	struct tb_cfg_request *req;
++	struct tb_nhi *nhi;
++	struct tb_ctl *ctl;
++	struct tb_ring *rx;
++	struct ctl_pkg *pkg;
++	u8 *buf;
++
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++	init_completion(&st.done);
++	nhi = kunit_kzalloc(test, sizeof(*nhi), GFP_KERNEL);
++	ctl = kunit_kzalloc(test, sizeof(*ctl), GFP_KERNEL);
++	rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
++	pkg = kunit_kzalloc(test, sizeof(*pkg), GFP_KERNEL);
++	buf = kunit_kzalloc(test, TB_FRAME_SIZE, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, nhi);
++	KUNIT_ASSERT_NOT_NULL(test, ctl);
++	KUNIT_ASSERT_NOT_NULL(test, rx);
++	KUNIT_ASSERT_NOT_NULL(test, pkg);
++	KUNIT_ASSERT_NOT_NULL(test, buf);
++
++	nhi->dev = dev;
++	spin_lock_init(&rx->lock);
++	rx->running = false;
++	ctl->nhi = nhi;
++	ctl->rx = rx;
++	ctl->running = true;
++	mutex_init(&ctl->request_queue_lock);
++	INIT_LIST_HEAD(&ctl->request_queue);
++
++	req = tb_cfg_request_alloc();
++	KUNIT_ASSERT_NOT_NULL(test, req);
++	req->match = tb_ctl_test_match_all;
++	req->copy = tb_ctl_test_copy_once;
++	req->response = &st;
++	req->callback = tb_ctl_test_done_cb;
++	req->callback_data = &st;
++	INIT_WORK(&req->work, tb_cfg_request_work);
++	INIT_LIST_HEAD(&req->list);
++
++	KUNIT_ASSERT_EQ(test, tb_cfg_request_enqueue(ctl, req), 0);
++	KUNIT_EXPECT_EQ(test, kref_read(&req->kref), 2U);
++
++	pkg->ctl = ctl;
++	pkg->buffer = buf;
++
++	/* Packet 1 (12-byte cfg_read_pkg + 4-byte CRC) matches, copies, and dequeues. */
++	memset(buf, 0, TB_FRAME_SIZE);
++	*(__be32 *)(buf + sizeof(struct cfg_read_pkg)) =
++		tb_crc(buf, sizeof(struct cfg_read_pkg));
++	pkg->frame.eof = TB_CFG_PKG_READ;
++	pkg->frame.size = sizeof(struct cfg_read_pkg) + 4;
++	tb_ctl_rx_callback(rx, &pkg->frame, false);
++
++	KUNIT_EXPECT_EQ(test, st.copy_calls, 1U);
++	KUNIT_EXPECT_FALSE(test, tb_cfg_request_is_active(req));
++	KUNIT_EXPECT_TRUE(test, list_empty(&ctl->request_queue));
++
++	/* Duplicate packet 2 must not invoke req->copy again. */
++	memset(buf, 0, TB_FRAME_SIZE);
++	*(__be32 *)(buf + sizeof(struct cfg_read_pkg)) =
++		tb_crc(buf, sizeof(struct cfg_read_pkg));
++	pkg->frame.eof = TB_CFG_PKG_READ;
++	pkg->frame.size = sizeof(struct cfg_read_pkg) + 4;
++	tb_ctl_rx_callback(rx, &pkg->frame, false);
++	KUNIT_EXPECT_EQ(test, st.copy_calls, 1U);
++
++	KUNIT_EXPECT_GT(test,
++			wait_for_completion_timeout(&st.done,
++						    msecs_to_jiffies(2000)),
++			0UL);
++	flush_work(&req->work);
++	KUNIT_EXPECT_EQ(test, st.cb_calls, 1U);
++	KUNIT_EXPECT_EQ(test, kref_read(&req->kref), 1U);
++	tb_cfg_request_put(req);
++}
++
++static void tb_ctl_test_work_kref_and_cancel_cleanup(struct kunit *test)
++{
++	struct tb_cfg_request *req;
++	struct tb_ctl *ctl;
++
++	ctl = kunit_kzalloc(test, sizeof(*ctl), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, ctl);
++	mutex_init(&ctl->request_queue_lock);
++	INIT_LIST_HEAD(&ctl->request_queue);
++	ctl->running = true;
++
++	/* No-response work drops caller kref in callback and work kref after without ctl. */
++	req = tb_cfg_request_alloc();
++	KUNIT_ASSERT_NOT_NULL(test, req);
++	req->callback = tb_ctl_test_put_self_cb;
++	req->callback_data = req;
++	req->ctl = NULL;
++	INIT_WORK(&req->work, tb_cfg_request_work);
++	tb_cfg_request_get(req);
++	KUNIT_EXPECT_EQ(test, kref_read(&req->kref), 2U);
++	tb_cfg_request_work(&req->work);
++
++	/* Canceling an active request dequeues it and drops queue's kref cleanly. */
++	req = tb_cfg_request_alloc();
++	KUNIT_ASSERT_NOT_NULL(test, req);
++	INIT_WORK(&req->work, tb_cfg_request_work);
++	INIT_LIST_HEAD(&req->list);
++	KUNIT_ASSERT_EQ(test, tb_cfg_request_enqueue(ctl, req), 0);
++	KUNIT_EXPECT_EQ(test, kref_read(&req->kref), 2U);
++	tb_cfg_request_cancel(req, -ETIMEDOUT);
++	KUNIT_EXPECT_FALSE(test, tb_cfg_request_is_active(req));
++	KUNIT_EXPECT_TRUE(test, tb_cfg_request_is_canceled(req));
++	KUNIT_EXPECT_EQ(test, req->result.err, -ETIMEDOUT);
++	KUNIT_EXPECT_EQ(test, kref_read(&req->kref), 1U);
++	tb_cfg_request_put(req);
++}
++
+ static struct kunit_case tb_ctl_test_cases[] = {
+ 	KUNIT_CASE(tb_ctl_test_cfg_rw_length_bounds),
+ 	KUNIT_CASE(tb_ctl_test_short_rx_frames),
+ 	KUNIT_CASE(tb_ctl_test_rx_callback_drops_invalid_sizes),
+ 	KUNIT_CASE(tb_ctl_test_drain_requests_clears_active_and_krefs),
++	KUNIT_CASE(tb_ctl_test_rx_dequeues_before_duplicate),
++	KUNIT_CASE(tb_ctl_test_work_kref_and_cancel_cleanup),
+ 	{}
+ };
+ 
+diff --git a/drivers/thunderbolt/property.c b/drivers/thunderbolt/property.c
+index 6a080b5f262f..04a74402365d 100644
+--- a/drivers/thunderbolt/property.c
++++ b/drivers/thunderbolt/property.c
+@@ -39,9 +39,14 @@ struct tb_property_dir_entry {
+ #define TB_PROPERTY_MAX_DEPTH		8
+ #define TB_PROPERTY_MAX_DATA_SIZE	((size_t)U16_MAX * sizeof(u32))
+ 
++struct tb_property_parse_ctx {
++	size_t remaining_entries;
++	size_t remaining_dwords;
++};
++
+ static struct tb_property_dir *__tb_property_parse_dir(const u32 *block,
+ 	size_t block_len, unsigned int dir_offset, size_t dir_len,
+-	bool is_root, unsigned int depth);
++	bool is_root, unsigned int depth, struct tb_property_parse_ctx *ctx);
+ static struct tb_property *tb_property_copy(const struct tb_property *property);
+ 
+ static inline void parse_dwdata(void *dst, const void *src, size_t dwords)
+@@ -104,12 +109,17 @@ tb_property_alloc(const char *key, enum tb_property_type type)
+ 
+ static struct tb_property *tb_property_parse(const u32 *block, size_t block_len,
+ 					const struct tb_property_entry *entry,
+-					unsigned int depth)
++					unsigned int depth,
++					struct tb_property_parse_ctx *ctx)
+ {
+ 	char key[TB_PROPERTY_KEY_SIZE + 1];
+ 	struct tb_property *property;
+ 	struct tb_property_dir *dir;
+ 
++	if (!ctx->remaining_entries)
++		return NULL;
++	ctx->remaining_entries--;
++
+ 	if (!tb_property_entry_valid(entry, block_len))
+ 		return NULL;
+ 
+@@ -125,7 +135,8 @@ static struct tb_property *tb_property_parse(const u32 *block, size_t block_len,
+ 	switch (property->type) {
+ 	case TB_PROPERTY_TYPE_DIRECTORY:
+ 		dir = __tb_property_parse_dir(block, block_len, entry->value,
+-					      entry->length, false, depth + 1);
++					      entry->length, false, depth + 1,
++					      ctx);
+ 		if (!dir) {
+ 			kfree(property);
+ 			return NULL;
+@@ -134,6 +145,11 @@ static struct tb_property *tb_property_parse(const u32 *block, size_t block_len,
+ 		break;
+ 
+ 	case TB_PROPERTY_TYPE_DATA:
++		if (entry->length > ctx->remaining_dwords) {
++			kfree(property);
++			return NULL;
++		}
++		ctx->remaining_dwords -= entry->length;
+ 		property->value.data = kcalloc(property->length, sizeof(u32),
+ 					       GFP_KERNEL);
+ 		if (!property->value.data) {
+@@ -145,6 +161,11 @@ static struct tb_property *tb_property_parse(const u32 *block, size_t block_len,
+ 		break;
+ 
+ 	case TB_PROPERTY_TYPE_TEXT:
++		if (entry->length > ctx->remaining_dwords) {
++			kfree(property);
++			return NULL;
++		}
++		ctx->remaining_dwords -= entry->length;
+ 		property->value.text = kcalloc(property->length, sizeof(u32),
+ 					       GFP_KERNEL);
+ 		if (!property->value.text) {
+@@ -171,7 +192,7 @@ static struct tb_property *tb_property_parse(const u32 *block, size_t block_len,
+ 
+ static struct tb_property_dir *__tb_property_parse_dir(const u32 *block,
+ 	size_t block_len, unsigned int dir_offset, size_t dir_len, bool is_root,
+-	unsigned int depth)
++	unsigned int depth, struct tb_property_parse_ctx *ctx)
+ {
+ 	const struct tb_property_entry *entries;
+ 	size_t i, content_len, nentries;
+@@ -209,6 +230,11 @@ static struct tb_property_dir *__tb_property_parse_dir(const u32 *block,
+ 			tb_property_free_dir(dir);
+ 			return NULL;
+ 		}
++		if (ctx->remaining_dwords < 4) {
++			tb_property_free_dir(dir);
++			return NULL;
++		}
++		ctx->remaining_dwords -= 4;
+ 		dir->uuid = kmemdup(&block[dir_offset], sizeof(*dir->uuid),
+ 				    GFP_KERNEL);
+ 		if (!dir->uuid) {
+@@ -221,11 +247,16 @@ static struct tb_property_dir *__tb_property_parse_dir(const u32 *block,
+ 
+ 	entries = (const struct tb_property_entry *)&block[content_offset];
+ 	nentries = content_len / (sizeof(*entries) / 4);
++	if (nentries > ctx->remaining_entries) {
++		tb_property_free_dir(dir);
++		return NULL;
++	}
+ 
+ 	for (i = 0; i < nentries; i++) {
+ 		struct tb_property *property;
+ 
+-		property = tb_property_parse(block, block_len, &entries[i], depth);
++		property = tb_property_parse(block, block_len, &entries[i],
++					     depth, ctx);
+ 		if (!property) {
+ 			tb_property_free_dir(dir);
+ 			return NULL;
+@@ -257,6 +288,7 @@ struct tb_property_dir *tb_property_parse_dir(const u32 *block,
+ {
+ 	const struct tb_property_rootdir_entry *rootdir =
+ 		(const struct tb_property_rootdir_entry *)block;
++	struct tb_property_parse_ctx ctx;
+ 
+ 	if (!block)
+ 		return NULL;
+@@ -267,8 +299,11 @@ struct tb_property_dir *tb_property_parse_dir(const u32 *block,
+ 	if (rootdir->length > block_len)
+ 		return NULL;
+ 
++	ctx.remaining_entries = block_len / (sizeof(struct tb_property_entry) / 4);
++	ctx.remaining_dwords = min_t(size_t, block_len, SIZE_MAX / 2) * 2;
++
+ 	return __tb_property_parse_dir(block, block_len, 0, rootdir->length,
+-				       true, 0);
++				       true, 0, &ctx);
+ }
+ 
+ /**
+@@ -1079,6 +1114,10 @@ static void tb_property_test_add_validation_and_bounds(struct kunit *test)
+ 
+ static void tb_property_test_parse_null_and_overflow(struct kunit *test)
+ {
++	struct tb_property_parse_ctx ctx = {
++		.remaining_entries = 16,
++		.remaining_dwords = 64,
++	};
+ 	u32 dummy[4] = {};
+ 
+ 	KUNIT_EXPECT_NULL(test, tb_property_parse_dir(NULL, 16));
+@@ -1086,13 +1125,101 @@ static void tb_property_test_parse_null_and_overflow(struct kunit *test)
+ 
+ 	/* Root content_offset(2) + content_len(SIZE_MAX - 1) wraps size_t. */
+ 	KUNIT_EXPECT_NULL(test, __tb_property_parse_dir(dummy, SIZE_MAX, 0,
+-							SIZE_MAX - 1, true, 0));
++							SIZE_MAX - 1, true, 0,
++							&ctx));
+ 
+ 	/* Non-root dir_offset + dir_len wraps size_t. */
+ 	KUNIT_EXPECT_NULL(test, __tb_property_parse_dir(dummy, SIZE_MAX,
+ 							U32_MAX,
+ 							SIZE_MAX - U32_MAX + 1,
+-							false, 1));
++							false, 1, &ctx));
++}
++
++static void tb_property_test_parse_dag_bomb(struct kunit *test)
++{
++	struct tb_property_entry *entries;
++	struct tb_property_dir *dir;
++	unsigned int lvl, i;
++	u32 *block;
++
++	/*
++	 * 9-level 13-way aliased directory DAG (498 dwords): without a global
++	 * entry/dword budget this expands to 13^8 directories and ~10^10
++	 * allocations.
++	 */
++	block = kunit_kcalloc(test, 498, sizeof(u32), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, block);
++	block[0] = TB_PROPERTY_ROOTDIR_MAGIC;
++	block[1] = 13 * 4;
++	entries = (struct tb_property_entry *)&block[2];
++	for (i = 0; i < 13; i++) {
++		entries[i].key_hi = cpu_to_be32(0x64303030 + i);
++		entries[i].length = 56;
++		entries[i].type = TB_PROPERTY_TYPE_DIRECTORY;
++		entries[i].value = 54;
++	}
++	for (lvl = 1; lvl <= 7; lvl++) {
++		unsigned int off = 54 + (lvl - 1) * 56;
++		unsigned int next_off = off + 56;
++		unsigned int next_len = (lvl == 7) ? 52 : 56;
++
++		entries = (struct tb_property_entry *)&block[off + 4];
++		for (i = 0; i < 13; i++) {
++			entries[i].key_hi = cpu_to_be32(0x64313030 + i);
++			entries[i].length = next_len;
++			entries[i].type = TB_PROPERTY_TYPE_DIRECTORY;
++			entries[i].value = next_off;
++		}
++	}
++	entries = (struct tb_property_entry *)&block[446 + 4];
++	for (i = 0; i < 12; i++) {
++		entries[i].key_hi = cpu_to_be32(0x62303030 + i);
++		entries[i].length = 498;
++		entries[i].type = TB_PROPERTY_TYPE_DATA;
++		entries[i].value = 0;
++	}
++
++	dir = tb_property_parse_dir(block, 498);
++	KUNIT_EXPECT_NULL(test, dir);
++	tb_property_free_dir(dir);
++
++	/* Single-level aliased DATA amplification exceeding 2x block_len dwords. */
++	memset(block, 0, 498 * sizeof(u32));
++	block[0] = TB_PROPERTY_ROOTDIR_MAGIC;
++	block[1] = 10 * 4;
++	entries = (struct tb_property_entry *)&block[2];
++	for (i = 0; i < 10; i++) {
++		entries[i].key_hi = cpu_to_be32(0x61303030 + i);
++		entries[i].length = 42;
++		entries[i].type = TB_PROPERTY_TYPE_DATA;
++		entries[i].value = 0;
++	}
++	dir = tb_property_parse_dir(block, 42);
++	KUNIT_EXPECT_NULL(test, dir);
++	tb_property_free_dir(dir);
++
++	/* Valid tightly-packed nested directory tree must still parse cleanly. */
++	memset(block, 0, 32 * sizeof(u32));
++	block[0] = TB_PROPERTY_ROOTDIR_MAGIC;
++	block[1] = 4; /* 1 root entry */
++	entries = (struct tb_property_entry *)&block[2];
++	entries[0].key_hi = cpu_to_be32(0x73756230); /* "sub0" */
++	entries[0].length = 12; /* 4-dword UUID + 2 entries */
++	entries[0].type = TB_PROPERTY_TYPE_DIRECTORY;
++	entries[0].value = 6;
++	entries = (struct tb_property_entry *)&block[6 + 4];
++	entries[0].key_hi = cpu_to_be32(0x76616c30); /* "val0" */
++	entries[0].length = 1;
++	entries[0].type = TB_PROPERTY_TYPE_VALUE;
++	entries[0].value = 42;
++	entries[1].key_hi = cpu_to_be32(0x74787430); /* "txt0" */
++	entries[1].length = 2;
++	entries[1].type = TB_PROPERTY_TYPE_TEXT;
++	entries[1].value = 18;
++	block[18] = cpu_to_be32(0x74657374); /* "test" */
++	dir = tb_property_parse_dir(block, 20);
++	KUNIT_ASSERT_NOT_NULL(test, dir);
++	tb_property_free_dir(dir);
+ }
+ 
+ static struct kunit_case tb_property_test_cases[] = {
+@@ -1100,6 +1227,7 @@ static struct kunit_case tb_property_test_cases[] = {
+ 	KUNIT_CASE(tb_property_test_merge_null_uuids),
+ 	KUNIT_CASE(tb_property_test_add_validation_and_bounds),
+ 	KUNIT_CASE(tb_property_test_parse_null_and_overflow),
++	KUNIT_CASE(tb_property_test_parse_dag_bomb),
+ 	{}
+ };
+ 
+diff --git a/drivers/thunderbolt/switch.c b/drivers/thunderbolt/switch.c
+index 084fce087aec..fdf3c8388245 100644
+--- a/drivers/thunderbolt/switch.c
++++ b/drivers/thunderbolt/switch.c
+@@ -2526,6 +2526,16 @@ static bool tb_switch_exceeds_max_depth(const struct tb_switch *sw, int depth)
+ 	return depth > max_depth;
+ }
+ 
++static bool tb_switch_upstream_port_valid(u64 route, int upstream_port,
++					  u8 max_port_number)
++{
++	if (upstream_port < 0 || upstream_port > max_port_number)
++		return false;
++	if (route && !upstream_port)
++		return false;
++	return true;
++}
++
+ /**
+  * tb_switch_alloc() - allocate a switch
+  * @tb: Pointer to the owning domain
+@@ -2578,6 +2588,14 @@ struct tb_switch *tb_switch_alloc(struct tb *tb, struct device *parent,
+ 	tb_dbg(tb, "current switch config:\n");
+ 	tb_dump_switch(tb, sw);
+ 
++	if (!tb_switch_upstream_port_valid(route, upstream_port,
++					   sw->config.max_port_number)) {
++		tb_warn(tb, "invalid upstream port %d (max %u) for %llx\n",
++			upstream_port, sw->config.max_port_number, route);
++		ret = -EINVAL;
++		goto err_free_sw_ports;
++	}
++
+ 	/* configure switch */
+ 	sw->config.upstream_port_number = upstream_port;
+ 	sw->config.depth = depth;
+@@ -2921,16 +2939,55 @@ static void tb_switch_default_link_ports(struct tb_switch *sw)
+ {
+ 	int i;
+ 
++	/*
++	 * Validate any dual-link port pairings populated from the DROM so
++	 * malformed or partially parsed entries cannot create asymmetric
++	 * links (topology cycles) or matching link_nr values (double remove
++	 * or orphaned downstream routers).
++	 */
++	for (i = 1; i <= sw->config.max_port_number; i++) {
++		struct tb_port *port = &sw->ports[i];
++		struct tb_port *peer = port->dual_link_port;
++		bool peer_in_range;
++
++		if (!peer) {
++			port->link_nr = 0;
++			continue;
++		}
++
++		peer_in_range = peer >= &sw->ports[1] &&
++				peer <= &sw->ports[sw->config.max_port_number];
++		if (!peer_in_range || peer == port ||
++		    !tb_port_is_null(port) || port->disabled ||
++		    !tb_port_is_null(peer) || peer->disabled ||
++		    peer->dual_link_port != port ||
++		    port->link_nr == peer->link_nr) {
++			tb_sw_warn(sw,
++				   "invalid dual link port pairing %u <-> %u (link_nr %u/%u), clearing\n",
++				   port->port,
++				   peer_in_range ? peer->port : 0,
++				   port->link_nr,
++				   peer_in_range ? peer->link_nr : 0);
++			if (peer_in_range && peer->dual_link_port == port) {
++				peer->dual_link_port = NULL;
++				peer->link_nr = 0;
++			}
++			port->dual_link_port = NULL;
++			port->link_nr = 0;
++		}
++	}
++
+ 	for (i = 1; i <= sw->config.max_port_number; i++) {
+ 		struct tb_port *port = &sw->ports[i];
+ 		struct tb_port *subordinate;
+ 
+-		if (!tb_port_is_null(port))
++		if (!tb_port_is_null(port) || port->disabled)
+ 			continue;
+ 
+ 		/* Check for the subordinate port */
+ 		if (i == sw->config.max_port_number ||
+-		    !tb_port_is_null(&sw->ports[i + 1]))
++		    !tb_port_is_null(&sw->ports[i + 1]) ||
++		    sw->ports[i + 1].disabled)
+ 			continue;
+ 
+ 		/* Link them if not already done so (by DROM) */
+@@ -3586,6 +3643,8 @@ void tb_switch_remove(struct tb_switch *sw)
+ 		if (tb_port_has_remote(port)) {
+ 			tb_switch_remove(port->remote->sw);
+ 			port->remote = NULL;
++			if (port->dual_link_port)
++				port->dual_link_port->remote = NULL;
+ 		} else if (port->xdomain) {
+ 			port->xdomain->is_unplugged = true;
+ 			tb_xdomain_remove(port->xdomain);
+@@ -4435,3 +4494,131 @@ void tb_switch_xhci_disconnect(struct tb_switch *sw)
+ 		tb_port_dbg(port3, "disconnected xHCI\n");
+ 	}
+ }
++
++#if IS_ENABLED(CONFIG_USB4_KUNIT_TEST)
++#include <kunit/device.h>
++#include <kunit/test.h>
++
++static struct tb_switch *tb_switch_test_alloc(struct kunit *test,
++					      struct device *dev, u8 max_ports,
++					      u8 upstream_port)
++{
++	struct tb_nhi *nhi;
++	struct tb *tb;
++	struct tb_switch *sw;
++	int i;
++
++	nhi = kunit_kzalloc(test, sizeof(*nhi), GFP_KERNEL);
++	tb = kunit_kzalloc(test, sizeof(*tb), GFP_KERNEL);
++	sw = kunit_kzalloc(test, sizeof(*sw), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, nhi);
++	KUNIT_ASSERT_NOT_NULL(test, tb);
++	KUNIT_ASSERT_NOT_NULL(test, sw);
++
++	nhi->dev = dev;
++	tb->nhi = nhi;
++	sw->tb = tb;
++	sw->config.max_port_number = max_ports;
++	sw->config.upstream_port_number = upstream_port;
++	sw->config.route_lo = 1;
++	sw->ports = kunit_kcalloc(test, max_ports + 1, sizeof(*sw->ports),
++				  GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, sw->ports);
++
++	for (i = 0; i <= max_ports; i++) {
++		sw->ports[i].sw = sw;
++		sw->ports[i].port = i;
++		if (i > 0)
++			sw->ports[i].config.type = TB_TYPE_PORT;
++	}
++
++	return sw;
++}
++
++static void tb_switch_test_upstream_port_bounds(struct kunit *test)
++{
++	KUNIT_EXPECT_FALSE(test, tb_switch_upstream_port_valid(0, -1, 4));
++	KUNIT_EXPECT_FALSE(test, tb_switch_upstream_port_valid(0, 63, 1));
++	KUNIT_EXPECT_FALSE(test, tb_switch_upstream_port_valid(1, 63, 1));
++	KUNIT_EXPECT_FALSE(test, tb_switch_upstream_port_valid(1, 0, 4));
++	KUNIT_EXPECT_TRUE(test, tb_switch_upstream_port_valid(0, 0, 4));
++	KUNIT_EXPECT_TRUE(test, tb_switch_upstream_port_valid(1, 1, 4));
++	KUNIT_EXPECT_TRUE(test, tb_switch_upstream_port_valid(1, 4, 4));
++}
++
++static void tb_switch_test_sanitize_dual_link_ports(struct kunit *test)
++{
++	struct device *dev = kunit_device_register(test, "tb_switch_test");
++	struct tb_port dummy_parent = {};
++	struct tb_switch *sw;
++
++	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, dev);
++
++	/* Asymmetric upstream DROM link must be cleared and repaired, not left cyclic. */
++	sw = tb_switch_test_alloc(test, dev, 4, 1);
++	sw->ports[1].dual_link_port = &sw->ports[2];
++	sw->ports[1].link_nr = 0;
++	sw->ports[2].dual_link_port = NULL;
++	tb_switch_default_link_ports(sw);
++
++	KUNIT_EXPECT_PTR_EQ(test, sw->ports[1].dual_link_port, &sw->ports[2]);
++	KUNIT_EXPECT_PTR_EQ(test, sw->ports[2].dual_link_port, &sw->ports[1]);
++	KUNIT_EXPECT_EQ(test, (unsigned int)sw->ports[1].link_nr, 0U);
++	KUNIT_EXPECT_EQ(test, (unsigned int)sw->ports[2].link_nr, 1U);
++	KUNIT_EXPECT_TRUE(test, tb_is_upstream_port(&sw->ports[2]));
++	sw->ports[2].remote = &dummy_parent;
++	KUNIT_EXPECT_FALSE(test, tb_port_has_remote(&sw->ports[2]));
++
++	/* Duplicate link_nr=0 on downstream pair must be cleared and repaired to 0/1. */
++	sw = tb_switch_test_alloc(test, dev, 4, 1);
++	sw->ports[3].dual_link_port = &sw->ports[4];
++	sw->ports[3].link_nr = 0;
++	sw->ports[4].dual_link_port = &sw->ports[3];
++	sw->ports[4].link_nr = 0;
++	tb_switch_default_link_ports(sw);
++
++	KUNIT_EXPECT_PTR_EQ(test, sw->ports[3].dual_link_port, &sw->ports[4]);
++	KUNIT_EXPECT_PTR_EQ(test, sw->ports[4].dual_link_port, &sw->ports[3]);
++	KUNIT_EXPECT_NE(test, (unsigned int)sw->ports[3].link_nr,
++			(unsigned int)sw->ports[4].link_nr);
++	sw->ports[3].remote = &dummy_parent;
++	sw->ports[4].remote = &dummy_parent;
++	KUNIT_EXPECT_EQ(test,
++			(int)tb_port_has_remote(&sw->ports[3]) +
++			(int)tb_port_has_remote(&sw->ports[4]), 1);
++
++	/* DROM pairing pointing at a disabled port or unpaired stale link_nr=1 cleared. */
++	sw = tb_switch_test_alloc(test, dev, 4, 1);
++	sw->ports[4].disabled = true;
++	sw->ports[3].dual_link_port = &sw->ports[4];
++	sw->ports[3].link_nr = 0;
++	sw->ports[4].dual_link_port = &sw->ports[3];
++	sw->ports[4].link_nr = 1;
++	tb_switch_default_link_ports(sw);
++
++	KUNIT_EXPECT_NULL(test, sw->ports[3].dual_link_port);
++	KUNIT_EXPECT_NULL(test, sw->ports[4].dual_link_port);
++	KUNIT_EXPECT_EQ(test, (unsigned int)sw->ports[3].link_nr, 0U);
++	KUNIT_EXPECT_EQ(test, (unsigned int)sw->ports[4].link_nr, 0U);
++
++	/* Unpaired port with stale DROM link_nr=1 must be reset to 0. */
++	sw = tb_switch_test_alloc(test, dev, 3, 1);
++	sw->ports[3].link_nr = 1;
++	tb_switch_default_link_ports(sw);
++	KUNIT_EXPECT_NULL(test, sw->ports[3].dual_link_port);
++	KUNIT_EXPECT_EQ(test, (unsigned int)sw->ports[3].link_nr, 0U);
++}
++
++static struct kunit_case tb_switch_test_cases[] = {
++	KUNIT_CASE(tb_switch_test_upstream_port_bounds),
++	KUNIT_CASE(tb_switch_test_sanitize_dual_link_ports),
++	{}
++};
++
++static struct kunit_suite tb_switch_test_suite = {
++	.name = "thunderbolt_switch",
++	.test_cases = tb_switch_test_cases,
++};
++
++kunit_test_suite(tb_switch_test_suite);
++#endif /* IS_ENABLED(CONFIG_USB4_KUNIT_TEST) */
+diff --git a/include/linux/soc/apple/cpuidle.h b/include/linux/soc/apple/cpuidle.h
+index 633b31b43051..ee5c5a825b97 100644
+--- a/include/linux/soc/apple/cpuidle.h
++++ b/include/linux/soc/apple/cpuidle.h
+@@ -2,39 +2,60 @@
+ /*
+  * Apple SoC CPU idle: hooks for cluster performance-state parking
+  *
+- * The deepest idle state of cpuidle-apple from M4 on calls @enter before its
+- * CPU idles and, if @enter returned a cookie, @exit with it once the CPU has
+- * woken, both with RCU watching, and with interrupts disabled from before
+- * @enter until after @exit. s2idle calls neither. Neither may wait for the
+- * hardware: the idle state keeps the exit latency of WFI.
++ * From M4 on, cpuidle-apple calls @enter before a CPU idles and, if @enter
++ * returned a cookie, @exit with it once the CPU wakes from WFI, both with RCU
++ * watching and with interrupts disabled from before @enter until after @exit.
++ * s2idle calls neither. Neither may wait for the hardware.
+  *
+  * @enter gets the CPU, when its next timer is due (the next tick or hrtimer
+  * event, as cpuidle_enter() records it in &cpuidle_device.next_hrtimer) and
+  * its CPU latency limit in nanoseconds (cpuidle_governor_latency_req()). It
+  * returns NULL if the CPU takes no part.
+  *
+- * The cpufreq driver uses them to move a cluster whose CPUs are all idle to
+- * its slowest performance state, and back when the first CPU wakes. Before
+- * it frees what a cookie points to, it stops @enter handing it out and calls
+- * apple_cpuidle_park_sync() on the CPUs that may hold it.
++ * @exit counts the CPU out of idle while interrupts are still disabled and
++ * returns true if the cluster was parked when the CPU left WFI. If the wake
++ * handles an interrupt (and at most a single softirq pass) without
++ * rescheduling and returns directly to idle, the cluster stays parked; if the
++ * CPU exits the idle loop to run a task, or if a softirq burst restarts inside
++ * irq_exit(), apple_cpuidle_idle_exit() calls @unpark with interrupts disabled
++ * so the cpufreq driver restores the cluster before further execution.
++ *
++ * Before freeing what a cookie or per-CPU pointer refers to, the cpufreq
++ * driver stops @enter/@unpark handing it out and calls
++ * apple_cpuidle_park_sync() on the CPUs that may use it.
+  */
+ #ifndef __LINUX_SOC_APPLE_CPUIDLE_H
+ #define __LINUX_SOC_APPLE_CPUIDLE_H
+ 
+ #include <linux/cpumask.h>
+ #include <linux/errno.h>
++#include <linux/jump_label.h>
+ #include <linux/ktime.h>
+ #include <linux/types.h>
+ 
+ struct apple_cpuidle_park_ops {
+ 	void *(*enter)(unsigned int cpu, ktime_t next_wake, s64 latency_limit_ns);
+-	void (*exit)(void *cookie);
++	bool (*exit)(void *cookie);
++	void (*unpark)(unsigned int cpu);
+ };
+ 
+ #if IS_ENABLED(CONFIG_ARM_APPLE_CPUIDLE)
++DECLARE_STATIC_KEY_FALSE(apple_cpuidle_park_active);
+ int apple_cpuidle_set_park_ops(const struct apple_cpuidle_park_ops *ops);
+ void apple_cpuidle_clear_park_ops(const struct apple_cpuidle_park_ops *ops);
+ void apple_cpuidle_park_sync(const struct cpumask *cpus);
++ktime_t apple_cpuidle_next_hrtimer(void);
++void __apple_cpuidle_idle_exit(void);
++
++static inline void apple_cpuidle_idle_exit(void)
++{
++	if (static_branch_unlikely(&apple_cpuidle_park_active))
++		__apple_cpuidle_idle_exit();
++}
++
++#if IS_ENABLED(CONFIG_KUNIT)
++void apple_cpuidle_kunit_set_park_pending(bool pending);
++#endif
+ #else
+ static inline int apple_cpuidle_set_park_ops(const struct apple_cpuidle_park_ops *ops)
+ {
+@@ -48,6 +69,21 @@ static inline void apple_cpuidle_clear_park_ops(const struct apple_cpuidle_park_
+ static inline void apple_cpuidle_park_sync(const struct cpumask *cpus)
+ {
+ }
++
++static inline ktime_t apple_cpuidle_next_hrtimer(void)
++{
++	return 0;
++}
++
++static inline void apple_cpuidle_idle_exit(void)
++{
++}
++
++#if IS_ENABLED(CONFIG_KUNIT)
++static inline void apple_cpuidle_kunit_set_park_pending(bool pending)
++{
++}
++#endif
+ #endif
+ 
+ #endif /* __LINUX_SOC_APPLE_CPUIDLE_H */
+diff --git a/kernel/sched/idle.c b/kernel/sched/idle.c
+index 717d566b0809..cf02417b951a 100644
+--- a/kernel/sched/idle.c
++++ b/kernel/sched/idle.c
+@@ -7,6 +7,7 @@
+  *        tasks which are handled in sched/fair.c )
+  */
+ #include <linux/cpuidle.h>
++#include <linux/soc/apple/cpuidle.h>
+ #include <linux/suspend.h>
+ #include <linux/livepatch.h>
+ #include "sched.h"
+@@ -366,6 +367,7 @@ static void do_idle(void)
+ 	 * an IPI to fold the state for us.
+ 	 */
+ 	preempt_set_need_resched();
++	apple_cpuidle_idle_exit();
+ 	tick_nohz_idle_exit();
+ 	__current_clr_polling();
+ 
+diff --git a/kernel/softirq.c b/kernel/softirq.c
+index 7fc2200392cd..9bc71e1eb9c3 100644
+--- a/kernel/softirq.c
++++ b/kernel/softirq.c
+@@ -25,6 +25,7 @@
+ #include <linux/ftrace.h>
+ #include <linux/smp.h>
+ #include <linux/smpboot.h>
++#include <linux/soc/apple/cpuidle.h>
+ #include <linux/tick.h>
+ #include <linux/irq.h>
+ #include <linux/wait_bit.h>
+@@ -686,8 +687,11 @@ static void handle_softirqs(bool ksirqd)
+ 	pending = local_softirq_pending();
+ 	if (pending) {
+ 		if (time_before(jiffies, end) && !need_resched() &&
+-		    --max_restart)
++		    --max_restart) {
++			if (!ksirqd)
++				apple_cpuidle_idle_exit();
+ 			goto restart;
++		}
+ 
+ 		wakeup_softirqd();
+ 	}

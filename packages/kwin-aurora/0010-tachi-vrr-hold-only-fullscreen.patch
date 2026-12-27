@@ -22,4 +22,4 @@ their even frame pacing, and a window rule still gives it to a windowed game.
 +        && activeWindow->wantsAdaptiveSync()
          && activeWindow->frameGeometry().intersects(logical->geometryF())
          && activeWindow->surfaceItem()
-         && activeWindow->surfaceItem()->recursiveFrameTimeEstimation().transform([](const auto t) {
+         && activeWindow->surfaceItem()->recursiveFrameTimeEstimation(std::chrono::steady_clock::now()).transform([](const auto t) {

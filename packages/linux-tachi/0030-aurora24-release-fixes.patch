@@ -1,0 +1,1001 @@
+Fixes from Aurora's 7.4.0-aurora24 release that its main branch does not have.
+
+Aurora's releases come from a branch of their own. Of its 92 changes, these
+are the ones missing in the main commit Tachi builds from. Not here: a change
+to a test, and USB Wi-Fi in aurora-dist.config, which tachi.config has already.
+Drop each one when it reaches main.
+
+Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
+plus Tachi's patches before this one.
+
+Changes:
+  13f3013b941d arm64: mask unused PSTATE bits in sigreturn and ptrace when APFLG is unset
+  ee3483039241 soc: apple: sep: require admin for SEP_BIO_ATTEST
+  ea58428c3451 soc: apple: sleep: keep deep sleep off on J623 and J624 until one has run it
+  1f81724a15b9 io_uring/futex: don't fail a cancelled futexv wait that got woken
+  ebfdd06a5932 io_uring/net: recheck buffer exhaustion before continuing bundled sends
+  72897b6c4b70 Bluetooth: RFCOMM: Close DLC on TTY registration failure
+  23123761479d drm/aurora: enable deep sleep on T6041
+  476927f7e081 soc: apple: t6041-sleep: take every wake as a full one
+  3a4e4ed787bc soc: apple: t6041-sleep: full wakes on the M4 Max only
+  33831f47bbe0 arm64: dts: apple: j575c: no deep sleep yet
+  687a10678c40 wifi: mt7932: bound TX0 packets awaiting firmware release
+
+diff --git a/arch/arm64/kernel/ptrace.c b/arch/arm64/kernel/ptrace.c
+index 67a0c58d0eb1b..5de56a283d1a3 100644
+--- a/arch/arm64/kernel/ptrace.c
++++ b/arch/arm64/kernel/ptrace.c
+@@ -2661,13 +2661,14 @@ static int valid_compat_regs(struct user_pt_regs *regs)
+ 	return 0;
+ }
+ 
+-static int valid_native_regs(struct user_pt_regs *regs)
++static int valid_native_regs(struct user_pt_regs *regs, struct task_struct *task)
+ {
+ 	u64 res0 = SPSR_EL1_AARCH64_RES0_BITS;
+ 
+-	/* Apple's x86 parity and adjust flags live in bits 27:26 */
++	/* Bits 27:26 hold Apple's x86 flags in threads that turned them on */
+ 	if (IS_ENABLED(CONFIG_ARM64_APPLE_X86_FLAGS) &&
+-	    alternative_has_cap_unlikely(ARM64_HAS_APFLG_APPLE))
++	    alternative_has_cap_unlikely(ARM64_HAS_APFLG_APPLE) &&
++	    test_tsk_thread_flag(task, TIF_APPLE_APFLG))
+ 		res0 &= ~(PSR_APPLE_PF_BIT | PSR_APPLE_AF_BIT);
+ 
+ 	regs->pstate &= ~res0;
+@@ -2698,5 +2699,5 @@ int valid_user_regs(struct user_pt_regs *regs, struct task_struct *task)
+ 	if (is_compat_thread(task_thread_info(task)))
+ 		return valid_compat_regs(regs);
+ 	else
+-		return valid_native_regs(regs);
++		return valid_native_regs(regs, task);
+ }
+diff --git a/drivers/soc/apple/sbio.rs b/drivers/soc/apple/sbio.rs
+index 2bd7b41630ebd..72465b04dc489 100644
+--- a/drivers/soc/apple/sbio.rs
++++ b/drivers/soc/apple/sbio.rs
+@@ -6935,6 +6935,7 @@ impl SepData {
+     }
+ 
+     fn bio_attest(&self, arg: usize) -> Result<bio::Handled> {
++        bio::require_admin()?;
+         let user = kernel::uaccess::UserPtr::from_addr(arg);
+         let req: bio::Attest =
+             kernel::uaccess::UserSlice::new(user, core::mem::size_of::<bio::Attest>())
+diff --git a/drivers/soc/apple/sleep-test.c b/drivers/soc/apple/sleep-test.c
+index 7ef45367160f9..c9bc02ba4a54f 100644
+--- a/drivers/soc/apple/sleep-test.c
++++ b/drivers/soc/apple/sleep-test.c
+@@ -361,6 +361,20 @@ static void apple_sleep_test_t6001_inventory(struct kunit *test)
+ 	KUNIT_EXPECT_MEMEQ(test, copy, &t6000_sleep_soc, sizeof(*copy));
+ }
+ 
++/* A board nobody has tried stays off on a SoC that sleeps, until its node says otherwise. */
++static void apple_sleep_test_untested_board(struct kunit *test)
++{
++	KUNIT_EXPECT_FALSE(test, sleep_is_untested(false, false, false));
++	KUNIT_EXPECT_TRUE(test, sleep_is_untested(false, true, false));
++	KUNIT_EXPECT_TRUE(test, sleep_is_untested(true, false, false));
++	KUNIT_EXPECT_FALSE(test, sleep_is_untested(false, true, true));
++	KUNIT_EXPECT_FALSE(test, sleep_is_untested(true, false, true));
++	/* The machine the tests run on isn't one of them, and the list ends. */
++	KUNIT_EXPECT_FALSE(test, of_machine_compatible_match(sleep_untested_boards));
++	KUNIT_EXPECT_PTR_EQ(test, sleep_untested_boards[ARRAY_SIZE(sleep_untested_boards) - 1],
++			    NULL);
++}
++
+ /* An inventory must never authorize unqualified hardware entry callbacks. */
+ static void apple_sleep_test_unavailable(struct kunit *test)
+ {
+@@ -3993,6 +4007,7 @@ static struct kunit_case apple_sleep_test_cases[] = {
+ 	KUNIT_CASE(apple_sleep_test_t8152_topology),
+ 	KUNIT_CASE(apple_sleep_test_mbox_lost_veto),
+ 	KUNIT_CASE(apple_sleep_test_driver_veto),
++	KUNIT_CASE(apple_sleep_test_untested_board),
+ 	KUNIT_CASE(apple_sleep_test_t6040_require_enclave),
+ 	{}
+ };
+diff --git a/drivers/soc/apple/sleep.c b/drivers/soc/apple/sleep.c
+index 7b3548e1c0e30..ece5f484417c0 100644
+--- a/drivers/soc/apple/sleep.c
++++ b/drivers/soc/apple/sleep.c
+@@ -1383,6 +1383,18 @@ static bool apple_sleep_coproc_ready_node(const struct device_node *np)
+ 	return false;
+ }
+ 
++/*
++ * Macs whose SoC sleeps deep on other boards, but which nobody has seen through a deep sleep
++ * themselves: treated as an untested SoC, so s2idle is what they use. A node with
++ * apple,sleep-tested switches this off.
++ */
++static const char *const sleep_untested_boards[] = { "apple,j623", "apple,j624", NULL };
++
++static bool sleep_is_untested(bool soc, bool board, bool node_tested)
++{
++	return (soc || board) && !node_tested;
++}
++
+ /*
+  * Deep sleep offered at all, on an untested SoC (apple_sleep_soc.untested, on a node without
+  * apple,sleep-tested); and on such a node, the commit allowed. The second is for one sleep at
+@@ -11163,8 +11175,9 @@ static int apple_sleep_probe(struct platform_device *pdev)
+ 	 * steps it ran under the opt-ins. A node without it (an older boot loader's DT among
+ 	 * them) keeps the opt-ins.
+ 	 */
+-	s->untested = s->soc->untested &&
+-		      !of_property_read_bool(dev->of_node, "apple,sleep-tested");
++	s->untested = sleep_is_untested(s->soc->untested,
++					of_machine_compatible_match(sleep_untested_boards),
++					of_property_read_bool(dev->of_node, "apple,sleep-tested"));
+ 	s->smc_late_notice = sleep_smc_late_notice_described();
+ 	if (s->soc->spmi_gen4) {
+ 		s->spmi_status = SPMI4_STATUS;
+@@ -11305,7 +11318,7 @@ static int apple_sleep_probe(struct platform_device *pdev)
+ 					readl(s->cluster + s->soc->cluster_cpu[1]) : 0);
+ 	}
+ 	if (s->untested)
+-		dev_warn(dev, "sleep data derived for this SoC, untested: deep sleep is %s, and %s\n",
++		dev_warn(dev, "untested on this machine: deep sleep is %s, and %s\n",
+ 			 READ_ONCE(sleep_deep) ? "offered (apple_sleep.deep=1)" : "off (apple_sleep.deep=1 offers it)",
+ 			 READ_ONCE(sleep_untested_commit) ? "the commit is allowed" :
+ 			 "a sleep stops before the commit (dry run)");
+diff --git a/io_uring/futex.c b/io_uring/futex.c
+index 615eaa9104b14..10cd09712b5e1 100644
+--- a/io_uring/futex.c
++++ b/io_uring/futex.c
+@@ -47,7 +47,12 @@ void io_futex_cache_free(struct io_ring_ctx *ctx)
+ 
+ static void __io_futex_complete(struct io_tw_req tw_req, io_tw_token_t tw)
+ {
+-	hlist_del_init(&tw_req.req->hash_node);
++	struct io_kiocb *req = tw_req.req;
++
++	/* a cancelled futexv may still complete as woken */
++	if (req->cqe.res < 0)
++		req_set_fail(req);
++	hlist_del_init(&req->hash_node);
+ 	io_req_task_complete(tw_req, tw);
+ }
+ 
+@@ -107,7 +112,6 @@ static bool __io_futex_cancel(struct io_kiocb *req)
+ 	}
+ 
+ 	hlist_del_init(&req->hash_node);
+-	req_set_fail(req);
+ 	io_req_set_res(req, -ECANCELED, 0);
+ 	io_req_task_work_add(req);
+ 	return true;
+diff --git a/io_uring/net.c b/io_uring/net.c
+index 1da762f68c976..4efa8391d0281 100644
+--- a/io_uring/net.c
++++ b/io_uring/net.c
+@@ -524,7 +524,8 @@ static inline bool io_send_finish(struct io_kiocb *req,
+ 	 * Don't start new bundles if the buffer list is empty, or if the
+ 	 * current operation needed to go through polling to complete.
+ 	 */
+-	if (bundle_finished || req->flags & (REQ_F_BL_EMPTY | REQ_F_POLLED))
++	if (bundle_finished || io_kbuf_is_empty(req, sel->buf_list) ||
++	    req->flags & REQ_F_POLLED)
+ 		goto finish;
+ 
+ 	/*
+diff --git a/net/bluetooth/rfcomm/tty.c b/net/bluetooth/rfcomm/tty.c
+index 745cf1e4bb2c3..43a03837e371b 100644
+--- a/net/bluetooth/rfcomm/tty.c
++++ b/net/bluetooth/rfcomm/tty.c
+@@ -96,6 +96,7 @@ static void rfcomm_dev_destruct(struct tty_port *port)
+ 	list_del(&dev->list);
+ 	mutex_unlock(&rfcomm_dev_lock);
+ 
++	skb_queue_purge(&dev->pending);
+ 	kfree(dev);
+ 
+ 	/* It's safe to call module_put() here because socket still
+@@ -293,12 +294,8 @@ static struct rfcomm_dev *__rfcomm_dev_add(struct rfcomm_dev_req *req,
+ 			atomic_sub(skb->len, &sk->sk_rmem_alloc);
+ 		}
+ 
+-		/* Finish RFCOMM_CONNINFO before replacing the callback
+-		 * which serializes session teardown with the socket.
+-		 */
+-		lock_sock(sk);
+-		sk->sk_state = BT_CLOSED;
+-		release_sock(sk);
++		/* Serialize with the DLC state callback. */
++		WRITE_ONCE(sk->sk_state, BT_CLOSED);
+ 	}
+ 
+ 	dlc->data_ready   = rfcomm_dev_data_ready;
+@@ -347,6 +344,8 @@ static int rfcomm_dev_add(struct rfcomm_dev_req *req, struct rfcomm_dlc *dlc)
+ 			dev->id, NULL);
+ 	if (IS_ERR(tty)) {
+ 		err = PTR_ERR(tty);
++		/* Close the DLC while the port still pins it. */
++		rfcomm_dlc_close(dlc, 0);
+ 		if (!test_and_set_bit(RFCOMM_TTY_OWNED, &dev->status))
+ 			tty_port_put(&dev->port); /* Drop the initial reference. */
+ 		tty_port_put(&dev->port); /* Drop the registration reference. */
+diff --git a/drivers/gpu/drm/aurora/aurora_core.rs b/drivers/gpu/drm/aurora/aurora_core.rs
+index 4e285cc4bc71f..60710f1d8b27a 100644
+--- a/drivers/gpu/drm/aurora/aurora_core.rs
++++ b/drivers/gpu/drm/aurora/aurora_core.rs
+@@ -10336,11 +10336,10 @@ mod tests {
+         );
+         ctl.fabric = FabricSnapshot::capture(classic, 0x0100_1000, |_| 1);
+         checks!(ctl.arm(ctl.can_restart(classic), quiet, 0).is_ok()); ok!(ctl.cancel());
+-        checks!(ctl.arm(ctl.can_restart(ok!(chip::lookup_by_id(0x6040))), quiet, 0).is_ok());
+-        ok!(ctl.cancel());
+-        assert_eq!(
+-            ctl.arm(ctl.can_restart(ok!(chip::lookup_by_id(0x6041))), quiet, 0), Err(EOPNOTSUPP)
+-        );
++        for id in [0x6040, 0x6041] {
++            checks!(ctl.arm(ctl.can_restart(ok!(chip::lookup_by_id(id))), quiet, 0).is_ok());
++            ok!(ctl.cancel());
++        }
+         for spec in chip::CHIPS
+             .iter()
+             .filter(|s| s.is_m5_family() && !s.has_flag(chip::CHIP_F_PSD_POWER))
+@@ -10414,7 +10413,7 @@ mod tests {
+         let (t6040, t6041) = (ok!(chip::lookup_by_id(0x6040)), ok!(chip::lookup_by_id(0x6041)));
+         checks!(sleep::supported(&classic), sleep::supported(&dual),
+                 sleep::supported(t8122), !sleep::supported(t6031),
+-                sleep::supported(t6040), !sleep::supported(t6041),
++                sleep::supported(t6040), sleep::supported(t6041),
+                 sleep::supported(t6030));
+         let mut t6040_dual = *t6040;
+         t6040_dual.flags |= CHIP_F_DUAL_ASC;
+@@ -10795,7 +10794,7 @@ mod tests {
+                 sleep::live_clients_supported(ok!(chip::select_t8142_for_opp_count(13))),
+                 sleep::live_clients_supported(ok!(chip::select_t8142_for_opp_count(14))),
+                 sleep::live_clients_supported(ok!(chip::lookup_by_id(0x6040))),
+-                !sleep::live_clients_supported(ok!(chip::lookup_by_id(0x6041))));
++                sleep::live_clients_supported(ok!(chip::lookup_by_id(0x6041))));
+         let live = Q { open_files: 6, live_vms: 2, healthy: true, ..Default::default() };
+         checks!(!live.is_quiescent(), live.is_quiescent_live());
+         let mut ctl = Ctl::new();
+diff --git a/drivers/gpu/drm/aurora/sleep.rs b/drivers/gpu/drm/aurora/sleep.rs
+index f3a0e8c69911d..349e4208c869c 100644
+--- a/drivers/gpu/drm/aurora/sleep.rs
++++ b/drivers/gpu/drm/aurora/sleep.rs
+@@ -81,9 +81,7 @@ pub(crate) fn supported(spec: &ChipSpec) -> bool {
+                 || spec.is_g17p_silicon())
+             && spec.has_flag(CHIP_F_DUAL_ASC)
+     } else if spec.is_sksm_v26b123() {
+-        // Same firmware protocol on T6041: off there until one has slept with this code.
+-        spec.chip_id == 0x6040
+-            && spec.hal_gen == 200
++        spec.hal_gen == 200
+             && spec.sched_tier == kernel::uapi::drm_aurora_sched_tier_DRM_AURORA_TIER_SKSM_HAL200
+             && !spec.has_flag(CHIP_F_DUAL_ASC)
+     } else {
+diff --git a/drivers/soc/apple/t6041-sleep.c b/drivers/soc/apple/t6041-sleep.c
+index 27e4f09703593..2ed97f5edba2a 100644
+--- a/drivers/soc/apple/t6041-sleep.c
++++ b/drivers/soc/apple/t6041-sleep.c
+@@ -1733,29 +1733,6 @@ static void t6041_sleep_end(void)
+ 		dev_warn(s->dev, "GP PCIe ports %#x didn't come back\n", s->gp_late);
+ }
+ 
+-static bool t6041_smc_woke_alone(const struct t6041_sleep *s)
+-{
+-	u32 smc[WAKE_WORDS] = {};
+-	bool any = false;
+-	unsigned int i;
+-
+-	for (i = 0; i < ARRAY_SIZE(t6041_wake_names); i++) {
+-		u32 id = t6041_wake_names[i].id;
+-
+-		if (strstarts(t6041_wake_names[i].name, "SMC.") && id < WAKE_MAX_ID)
+-			smc[id / 32] |= BIT(id % 32);
+-	}
+-	for (i = 0; i < WAKE_WORDS; i++) {
+-		u32 woke = s->wake_status[i] & s->wake_armed[i];
+-
+-		if (woke & ~smc[i])
+-			return false;
+-		any |= !!woke;
+-	}
+-
+-	return any;
+-}
+-
+ static const char *t6041_wake_source_name(u32 id)
+ {
+ 	unsigned int i;
+@@ -1771,13 +1748,15 @@ static void t6041_sleep_wake(void)
+ 	struct t6041_sleep *s = t6041_sleep;
+ 	unsigned int w;
+ 
++	/*
++	 * Every wake is a full one. A dark wake, for an event of a USB-C port, sleeps again at
++	 * once: the first one on a T6040 ended in a reset, and none has been tried on a T6041.
++	 */
+ 	apple_sleep_set_smc_woke_alone(false);
+ 	if (!s || !s->returned)
+ 		return;
+ 	s->returned = false;
+ 
+-	apple_sleep_set_smc_woke_alone(t6041_smc_woke_alone(s));
+-
+ 	for (w = 0; w < WAKE_WORDS; w++) {
+ 		unsigned long bits = s->wake_status[w] & s->wake_armed[w];
+ 		unsigned int bit;
+diff --git a/drivers/soc/apple/t6041-sleep.c b/drivers/soc/apple/t6041-sleep.c
+index 2ed97f5edba2a..b0b2a8037f987 100644
+--- a/drivers/soc/apple/t6041-sleep.c
++++ b/drivers/soc/apple/t6041-sleep.c
+@@ -1733,6 +1733,29 @@ static void t6041_sleep_end(void)
+ 		dev_warn(s->dev, "GP PCIe ports %#x didn't come back\n", s->gp_late);
+ }
+ 
++static bool t6041_smc_woke_alone(const struct t6041_sleep *s)
++{
++	u32 smc[WAKE_WORDS] = {};
++	bool any = false;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(t6041_wake_names); i++) {
++		u32 id = t6041_wake_names[i].id;
++
++		if (strstarts(t6041_wake_names[i].name, "SMC.") && id < WAKE_MAX_ID)
++			smc[id / 32] |= BIT(id % 32);
++	}
++	for (i = 0; i < WAKE_WORDS; i++) {
++		u32 woke = s->wake_status[i] & s->wake_armed[i];
++
++		if (woke & ~smc[i])
++			return false;
++		any |= !!woke;
++	}
++
++	return any;
++}
++
+ static const char *t6041_wake_source_name(u32 id)
+ {
+ 	unsigned int i;
+@@ -1748,15 +1771,18 @@ static void t6041_sleep_wake(void)
+ 	struct t6041_sleep *s = t6041_sleep;
+ 	unsigned int w;
+ 
+-	/*
+-	 * Every wake is a full one. A dark wake, for an event of a USB-C port, sleeps again at
+-	 * once: the first one on a T6040 ended in a reset, and none has been tried on a T6041.
+-	 */
+ 	apple_sleep_set_smc_woke_alone(false);
+ 	if (!s || !s->returned)
+ 		return;
+ 	s->returned = false;
+ 
++	/*
++	 * A wake for a USB-C event alone goes back to sleep at once. No M4 Max
++	 * has done that yet, so every wake is a full one there.
++	 */
++	if (!of_machine_is_compatible("apple,t6041"))
++		apple_sleep_set_smc_woke_alone(t6041_smc_woke_alone(s));
++
+ 	for (w = 0; w < WAKE_WORDS; w++) {
+ 		unsigned long bits = s->wake_status[w] & s->wake_armed[w];
+ 		unsigned int bit;
+diff --git a/arch/arm64/boot/dts/apple/t6041-j575c.dts b/arch/arm64/boot/dts/apple/t6041-j575c.dts
+index a62c0b7618d3d..0113b8f657c80 100644
+--- a/arch/arm64/boot/dts/apple/t6041-j575c.dts
++++ b/arch/arm64/boot/dts/apple/t6041-j575c.dts
+@@ -2103,8 +2103,11 @@
+  * Ethernet and the ASM3142 USB controller) and the four ATC PHYs behind
+  * the back Type-C ports. A desktop has no lid; the wake masks
+  * come from iBoot, which t6041-sleep saves and restores.
++ *
++ * Disabled: no J575c has slept with it. "mem" is s2idle without it.
+  */
+ &t6041_sleep {
++	status = "disabled";
+ 	apple,apcie = <&pcie0>;
+ 	apple,atc-phys = <&atcphy0>, <&atcphy1>, <&atcphy2>, <&atcphy3>;
+ };
+diff --git a/drivers/net/wireless/mediatek/mt7932/awdl.c b/drivers/net/wireless/mediatek/mt7932/awdl.c
+index 3116c8296f895..eebd541342ed9 100644
+--- a/drivers/net/wireless/mediatek/mt7932/awdl.c
++++ b/drivers/net/wireless/mediatek/mt7932/awdl.c
+@@ -865,14 +865,14 @@ VISIBLE_IF_KUNIT netdev_tx_t mt_awdl_xmit(struct sk_buff *skb,
+ 	spin_unlock_irqrestore(&m->response_lock, flags);
+ 	spin_lock_irqsave(&m->data_lock, flags);
+ 	if (!READ_ONCE(m->awdl.active) || !READ_ONCE(m->awdl.sync_enabled) ||
+-	    !READ_ONCE(m->data_ready)) {
++	    !READ_ONCE(m->data_ready) || READ_ONCE(m->hif_suspended) ||
++	    READ_ONCE(m->stopping)) {
+ 		spin_unlock_irqrestore(&m->data_lock, flags);
+ 		goto drop;
+ 	}
+ 	mt_data_clean_locked(m);
+ 	slot = q->head;
+-	if (!READ_ONCE(m->awdl.slot_open) || m->data_live[slot] ||
+-	    q->queued >= q->count - 1) {
++	if (!READ_ONCE(m->awdl.slot_open) || !mt_data_room_locked(m)) {
+ 		netif_stop_queue(netdev);
+ 		mt_data_kick_locked(m);
+ 		spin_unlock_irqrestore(&m->data_lock, flags);
+@@ -895,15 +895,15 @@ VISIBLE_IF_KUNIT netdev_tx_t mt_awdl_xmit(struct sk_buff *skb,
+ 	desc->address = cpu_to_le32(lower_32_bits(dma));
+ 	desc->second = 0;
+ 	desc->info = cpu_to_le32(upper_32_bits(dma));
+-	m->data_live[slot] = m->data_token[slot] = true;
+-	m->data_retired[slot] = false;
++	mt_data_charge_locked(m, slot);
+ 	dma_wmb();
+ 	desc->control = cpu_to_le32((64 << 16) | BIT(30));
+ 	q->head = (slot + 1) % q->count;
+ 	q->queued++;
+ 	dma_wmb();
+ 	m->data_unkicked++;
+-	if (!netdev_xmit_more() || q->queued >= q->count - 1)
++	mt_data_stop_full_locked(m);
++	if (!netdev_xmit_more() || netif_queue_stopped(netdev))
+ 		mt_data_kick_locked(m);
+ 	spin_unlock_irqrestore(&m->data_lock, flags);
+ 	netdev->stats.tx_packets++;
+@@ -925,6 +925,7 @@ static const struct net_device_ops mt_awdl_net_ops = {
+ 	.ndo_open = mt_awdl_net_open,
+ 	.ndo_stop = mt_awdl_net_stop,
+ 	.ndo_start_xmit = mt_awdl_xmit,
++	.ndo_tx_timeout = mt_data_timeout,
+ 	.ndo_set_mac_address = eth_mac_addr,
+ };
+ 
+diff --git a/drivers/net/wireless/mediatek/mt7932/data.c b/drivers/net/wireless/mediatek/mt7932/data.c
+index 5a840b61cf141..c509ada13c638 100644
+--- a/drivers/net/wireless/mediatek/mt7932/data.c
++++ b/drivers/net/wireless/mediatek/mt7932/data.c
+@@ -3,9 +3,6 @@
+ 
+ #include "mt7932.h"
+ 
+-static bool mt_bss_tx_allowed(struct mt7932 *m);
+-static void mt_bss_tx_account(struct mt7932 *m);
+-
+ /* data_lock held: quota is packets admitted while absent, not TX-free credits.
+  * A stopped netdev leaves unsubmitted packets in the ordinary bounded qdisc.
+  */
+@@ -20,6 +17,49 @@ static void mt_bss_tx_account(struct mt7932 *m)
+ 		m->bss_quota--;
+ }
+ 
++bool mt_data_room_locked(struct mt7932 *m)
++{
++	struct mt7932_ring *q = &m->tx[0];
++
++	lockdep_assert_held(&m->data_lock);
++	return !m->data_live[q->head] && q->queued < q->count - 1 &&
++	       m->tx_tokens_pending < MT7932_TX_TOKEN_LIMIT;
++}
++
++static void mt_data_wake_locked(struct mt7932 *m)
++{
++	if (!mt_data_room_locked(m))
++		return;
++	if (READ_ONCE(m->connected) && !READ_ONCE(m->disconnecting) &&
++	    mt_rf_allowed(m) && mt_bss_tx_allowed(m))
++		netif_wake_queue(m->netdev);
++#if IS_ENABLED(CONFIG_MT7932_AWDL)
++	if (READ_ONCE(m->awdl.active) && READ_ONCE(m->awdl.sync_enabled) &&
++	    !READ_ONCE(m->hif_suspended) && !READ_ONCE(m->stopping) &&
++	    READ_ONCE(m->awdl.slot_open))
++		netif_wake_queue(m->awdl.netdev);
++#endif
++}
++
++/* Either producer can exhaust the shared TX0 resource. Driver stops are
++ * independent of each BSS's availability.
++ */
++void mt_data_stop_full_locked(struct mt7932 *m)
++{
++	if (mt_data_room_locked(m))
++		return;
++	/* The other producer may already be stopped for an unrelated gate.
++	 * Its netdev timestamp can predate this shared resource stall.
++	 */
++	m->tx_progress = jiffies;
++	if (READ_ONCE(m->connected))
++		netif_stop_queue(m->netdev);
++#if IS_ENABLED(CONFIG_MT7932_AWDL)
++	if (READ_ONCE(m->awdl.active))
++		netif_stop_queue(m->awdl.netdev);
++#endif
++}
++
+ void mt_data_clean_locked(struct mt7932 *m)
+ {
+ 	struct mt7932_ring *q = &m->tx[0];
+@@ -32,15 +72,7 @@ void mt_data_clean_locked(struct mt7932 *m)
+ 		q->tail = (q->tail + 1) % q->count;
+ 		q->queued--;
+ 	}
+-	if (READ_ONCE(m->connected) && mt_rf_allowed(m) && mt_bss_tx_allowed(m) &&
+-	    !m->data_live[q->head] && q->queued < q->count - 1)
+-		netif_wake_queue(m->netdev);
+-#if IS_ENABLED(CONFIG_MT7932_AWDL)
+-	if (READ_ONCE(m->awdl.active) && READ_ONCE(m->awdl.sync_enabled) &&
+-	    READ_ONCE(m->awdl.slot_open) && !m->data_live[q->head] &&
+-	    q->queued < q->count - 1)
+-		netif_wake_queue(m->awdl.netdev);
+-#endif
++	mt_data_wake_locked(m);
+ }
+ 
+ /*
+@@ -110,6 +142,59 @@ void mt_bss_presence(struct mt7932 *m, const struct mt7932_event *event)
+ 			    !!body[1], body[2]);
+ }
+ 
++void mt_data_charge_locked(struct mt7932 *m, unsigned int slot)
++{
++	lockdep_assert_held(&m->data_lock);
++	m->data_live[slot] = true;
++	m->data_token[slot] = true;
++	m->data_retired[slot] = false;
++	m->tx_tokens_pending++;
++}
++
++/* Only after mt_stop_host() joined both producers and the interrupt thread
++ * and a successful function reset revoked DMA. No reuse on this binding.
++ */
++void mt_data_reset(struct mt7932 *m)
++{
++	unsigned long flags;
++
++	/* Pairs with mt_data_prepare() publishing initialized TX state. */
++	if (!smp_load_acquire(&m->data_ready))
++		return;
++	spin_lock_irqsave(&m->data_lock, flags);
++	WRITE_ONCE(m->data_ready, false);
++	memset(m->data_token, 0, sizeof(m->data_token));
++	memset(m->data_live, 0, sizeof(m->data_live));
++	m->tx_tokens_pending = 0;
++	spin_unlock_irqrestore(&m->data_lock, flags);
++}
++
++/* A lost TX_FREE can block TX0 with an empty DMA ring. Never manufacture
++ * a completion on timeout. Use the driver's existing fenced reset path.
++ */
++void mt_data_timeout(struct net_device *netdev, unsigned int queue)
++{
++	struct mt7932 *m = *(struct mt7932 **)netdev_priv(netdev);
++	unsigned long flags;
++	bool stalled;
++
++	spin_lock_irqsave(&m->data_lock, flags);
++	stalled = mt_rf_allowed(m) && !m->idle.filtering &&
++		  !mt_data_room_locked(m) && netif_queue_stopped(netdev) &&
++		  time_after_eq(jiffies, m->tx_progress + netdev->watchdog_timeo);
++	if (netdev == m->netdev)
++		stalled &= READ_ONCE(m->connected) && !READ_ONCE(m->disconnecting) &&
++			   mt_bss_tx_allowed(m);
++#if IS_ENABLED(CONFIG_MT7932_AWDL)
++	else
++		stalled &= READ_ONCE(m->awdl.active) && READ_ONCE(m->awdl.sync_enabled) &&
++			   READ_ONCE(m->awdl.slot_open);
++#endif
++	spin_unlock_irqrestore(&m->data_lock, flags);
++	if (stalled)
++		mt_request_recovery(m, "transmit credits stalled");
++}
++
+ void mt_data_complete(struct mt7932 *m, const u8 *packet, size_t length)
+ {
+ 	u16 tokens[512];
+@@ -132,6 +217,8 @@ void mt_data_complete(struct mt7932 *m, const u8 *packet, size_t length)
+ 		if (token >= ARRAY_SIZE(m->data_live) || !m->data_live[token] || !m->data_token[token])
+ 			continue;
+ 		m->data_token[token] = false;
++		m->tx_tokens_pending--;
++		m->tx_progress = jiffies;
+ 		m->tx_released++;
+ 		if (m->data_retired[token])
+ 			m->data_live[token] = false;
+@@ -163,7 +250,7 @@ netdev_tx_t mt_net_xmit(struct sk_buff *skb, struct net_device *netdev)
+ 	}
+ 	mt_data_clean_locked(m);
+ 	slot = q->head;
+-	if (!mt_bss_tx_allowed(m) || m->data_live[slot] || q->queued >= q->count - 1) {
++	if (!mt_bss_tx_allowed(m) || !mt_data_room_locked(m)) {
+ 		netif_stop_queue(netdev);
+ 		mt_data_kick_locked(m);
+ 		spin_unlock_irqrestore(&m->data_lock, flags);
+@@ -184,8 +271,7 @@ netdev_tx_t mt_net_xmit(struct sk_buff *skb, struct net_device *netdev)
+ 	desc->address = cpu_to_le32(lower_32_bits(dma));
+ 	desc->second = 0;
+ 	desc->info = cpu_to_le32(upper_32_bits(dma));
+-	m->data_live[slot] = m->data_token[slot] = true;
+-	m->data_retired[slot] = false;
++	mt_data_charge_locked(m, slot);
+ 	dma_wmb();
+ 	desc->control = cpu_to_le32((64 << 16) | BIT(30));
+ 	q->head = (slot + 1) % q->count;
+@@ -195,7 +281,8 @@ netdev_tx_t mt_net_xmit(struct sk_buff *skb, struct net_device *netdev)
+ 	mt_bss_tx_account(m);
+ 	m->station_tx_packets++;
+ 	m->station_tx_bytes += skb->len;
+-	if (!mt_bss_tx_allowed(m) || m->data_live[q->head] || q->queued >= q->count - 1)
++	mt_data_stop_full_locked(m);
++	if (!mt_bss_tx_allowed(m))
+ 		netif_stop_queue(netdev);
+ 	if (!netdev_xmit_more() || netif_queue_stopped(netdev) ||
+ 	    m->data_unkicked >= MT7932_TX_BATCH)
+diff --git a/drivers/net/wireless/mediatek/mt7932/frontend.c b/drivers/net/wireless/mediatek/mt7932/frontend.c
+index 076c69243bf91..6882c8b1cf852 100644
+--- a/drivers/net/wireless/mediatek/mt7932/frontend.c
++++ b/drivers/net/wireless/mediatek/mt7932/frontend.c
+@@ -658,6 +658,7 @@ static int mt_set_mac_address(struct net_device *netdev, void *address)
+ 
+ static const struct net_device_ops mt_net_ops = {
+ 	.ndo_open = mt_net_open, .ndo_stop = mt_net_stop, .ndo_start_xmit = mt_net_xmit,
++	.ndo_tx_timeout = mt_data_timeout,
+ 	.ndo_set_mac_address = mt_set_mac_address,
+ };
+ 
+diff --git a/drivers/net/wireless/mediatek/mt7932/link-loss-test.c b/drivers/net/wireless/mediatek/mt7932/link-loss-test.c
+index 6bb6a4a001281..37a85e81306b4 100644
+--- a/drivers/net/wireless/mediatek/mt7932/link-loss-test.c
++++ b/drivers/net/wireless/mediatek/mt7932/link-loss-test.c
+@@ -14,6 +14,8 @@
+ #include <linux/sched/task.h>
+ #include <linux/unaligned.h>
+ 
++#include <net/sch_generic.h>
++
+ #include "mt7932.h"
+ 
+ struct mt_link_loss_test {
+@@ -587,7 +589,301 @@ static void mt_retire_msix_clean_and_intx_test(struct kunit *test)
+ 	KUNIT_EXPECT_FALSE(test, m->disconnecting);
+ }
+ 
++/* Synthetic MMIO and one real netdev queue. Reuse the link-loss fixture. */
++static void mt_credit_setup(struct kunit *test, struct mt7932 *m)
++{
++	struct mt7932_ring *q = &m->tx[0];
++
++	m->bar = (__force void __iomem *)kunit_kzalloc(test, 64, GFP_KERNEL);
++	q->count = 4;
++	q->desc = kunit_kcalloc(test, q->count, sizeof(*q->desc), GFP_KERNEL);
++	m->data_headers = kunit_kzalloc(test, q->count * 64, GFP_KERNEL);
++	m->data_payloads = kunit_kzalloc(test, q->count * 4096, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, m->bar);
++	KUNIT_ASSERT_NOT_NULL(test, q->desc);
++	KUNIT_ASSERT_NOT_NULL(test, m->data_headers);
++	KUNIT_ASSERT_NOT_NULL(test, m->data_payloads);
++	rcu_assign_pointer(netdev_get_tx_queue(m->netdev, 0)->qdisc, &noop_qdisc);
++	m->rf_ready = true;
++	m->ready = true;
++	m->bss_active = true;
++	m->peer_wtbl = 4;
++}
++
++static void mt_credit_submit(struct kunit *test, struct mt7932 *m, u16 type, bool more)
++{
++	struct sk_buff *skb = alloc_skb(74, GFP_KERNEL);
++	bool old;
++	netdev_tx_t ret;
++	u8 *eth;
++
++	KUNIT_ASSERT_NOT_NULL(test, skb);
++	eth = skb_put_zero(skb, 74);
++	eth[0] = type == ETH_P_IPV6 ? 0x33 : 0x02;
++	put_unaligned_be16(type, eth + 12);
++	local_bh_disable();
++	old = netdev_xmit_more();
++	netdev_xmit_set_more(more);
++	ret = mt_net_xmit(skb, m->netdev);
++	netdev_xmit_set_more(old);
++	local_bh_enable();
++	if (ret == NETDEV_TX_BUSY)
++		kfree_skb(skb);
++	KUNIT_ASSERT_EQ(test, ret, NETDEV_TX_OK);
++}
++
++static void mt_credit_free(struct mt7932 *m, u16 first, u16 second)
++{
++	u8 pkt[12] = {};
++
++	put_unaligned_le16(sizeof(pkt), pkt);
++	put_unaligned_le16(2, pkt + 2);
++	put_unaligned_le16(first, pkt + 8);
++	put_unaligned_le16(second, pkt + 10);
++	mt_data_complete(m, pkt, sizeof(pkt));
++}
++
++/* Only slots zero and one will be published. The previous lap still owns
++ * a run of DMA-retired tokens at the far end of the ring.
++ */
++static void mt_credit_fill(struct mt7932 *m)
++{
++	struct mt7932_ring *q = &m->tx[0];
++	unsigned int i;
++	unsigned long flags;
++
++	q->count = ARRAY_SIZE(m->data_live);
++	spin_lock_irqsave(&m->data_lock, flags);
++	for (i = q->count - MT7932_TX_TOKEN_LIMIT + 1; i < q->count; i++) {
++		mt_data_charge_locked(m, i);
++		m->data_retired[i] = true;
++	}
++	spin_unlock_irqrestore(&m->data_lock, flags);
++}
++
++static void mt_credit_window_test(struct kunit *test)
++{
++	struct mt_link_loss_test *ctx = test->priv;
++	struct mt7932 *m = &ctx->m;
++	struct mt7932_ring *q = &m->tx[0];
++	unsigned int i;
++
++	mt_credit_setup(test, m);
++	mt_credit_fill(m);
++	mt_credit_submit(test, m, ETH_P_IP, true);
++	KUNIT_EXPECT_EQ(test, mt_read(m, 8), 1U);
++	q->desc[0].control = cpu_to_le32(DONE);
++	mt_data_clean(m);
++	KUNIT_EXPECT_EQ(test, q->queued, 0);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(m->netdev));
++	m->hif_suspended = true;
++	mt_data_clean(m);
++	m->hif_suspended = false;
++	mt_data_clean(m);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(m->netdev));
++	mt_credit_free(m, 1, 512);
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, MT7932_TX_TOKEN_LIMIT);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(m->netdev));
++	mt_credit_free(m, 0, 0);
++	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(m->netdev));
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, MT7932_TX_TOKEN_LIMIT - 1);
++	mt_credit_free(m, 0, 1);
++	KUNIT_EXPECT_EQ(test, m->tx_released, 1ULL);
++	for (i = q->count - MT7932_TX_TOKEN_LIMIT + 1; i < q->count; i++)
++		mt_credit_free(m, i, i);
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, 0U);
++}
++
++#if IS_ENABLED(CONFIG_MT7932_AWDL_KUNIT_TEST)
++static void mt_credit_mixed_test(struct kunit *test)
++{
++	struct mt_link_loss_test *ctx = test->priv;
++	struct mt7932 *m = &ctx->m;
++	struct net_device *other;
++	struct sk_buff *skb;
++	u8 *eth;
++
++	mt_credit_setup(test, m);
++	mt_credit_fill(m);
++	other = alloc_etherdev(sizeof(m));
++	KUNIT_ASSERT_NOT_NULL(test, other);
++	m->awdl.netdev = other;
++	*(struct mt7932 **)netdev_priv(other) = m;
++	rcu_assign_pointer(netdev_get_tx_queue(other, 0)->qdisc, &noop_qdisc);
++	m->awdl.active = true;
++	m->awdl.sync_enabled = true;
++	m->awdl.slot_open = true;
++	m->awdl.bmc_wtbl = 7;
++	other->watchdog_timeo = 5 * HZ;
++	netif_stop_queue(other);
++	WRITE_ONCE(netdev_get_tx_queue(other, 0)->trans_start,
++		   jiffies - other->watchdog_timeo - 1);
++	m->awdl.slot_open = false;
++	mt_credit_submit(test, m, ETH_P_IP, true);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(other));
++	m->awdl.slot_open = true;
++	mt_data_timeout(other, 0);
++	flush_work(&m->recover_work);
++	KUNIT_EXPECT_EQ(test, ctx->recovered, 0U);
++	skb = alloc_skb(74, GFP_KERNEL);
++	if (!skb) {
++		KUNIT_FAIL(test, "skb allocation");
++		goto out;
++	}
++	eth = skb_put_zero(skb, 74);
++	eth[0] = 0x33;
++	put_unaligned_be16(ETH_P_IPV6, eth + 12);
++	if (mt_awdl_xmit(skb, other) != NETDEV_TX_BUSY) {
++		KUNIT_FAIL(test, "AWDL bypassed shared limit");
++		goto out;
++	}
++	mt_credit_free(m, 0, 0);
++	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(other));
++	if (mt_awdl_xmit(skb, other) == NETDEV_TX_BUSY)
++		kfree_skb(skb);
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, MT7932_TX_TOKEN_LIMIT);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(m->netdev));
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(other));
++	m->awdl.slot_open = false;
++	mt_credit_free(m, 1, 1);
++	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(m->netdev));
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(other));
++out:
++	m->awdl.netdev = NULL;
++	free_netdev(other);
++}
++#endif
++
++static void mt_credit_token_first_test(struct kunit *test)
++{
++	struct mt_link_loss_test *ctx = test->priv;
++	struct mt7932 *m = &ctx->m;
++	u8 packet[40] = {};
++	struct mt7932_event event = { .packet = packet, .length = sizeof(packet) };
++
++	mt_credit_setup(test, m);
++	m->bss_absent = true;
++	m->bss_quota = 1;
++	mt_credit_submit(test, m, ETH_P_PAE, false);
++	KUNIT_EXPECT_EQ(test, m->bss_quota, 0);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(m->netdev));
++	mt_credit_free(m, 0, 0);
++	KUNIT_EXPECT_TRUE(test, m->data_live[0]);
++	KUNIT_EXPECT_FALSE(test, m->data_token[0]);
++	m->tx[0].desc[0].control = cpu_to_le32(DONE);
++	mt_data_clean(m);
++	KUNIT_EXPECT_FALSE(test, m->data_live[0]);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(m->netdev));
++	spin_lock_bh(&m->response_lock);
++	mt_bss_presence(m, &event);
++	spin_unlock_bh(&m->response_lock);
++	KUNIT_EXPECT_FALSE(test, netif_queue_stopped(m->netdev));
++}
++
++static void mt_credit_late_test(struct kunit *test)
++{
++	struct mt_link_loss_test *ctx = test->priv;
++	struct mt7932 *m = &ctx->m;
++	u8 pkt[12] = {};
++
++	mt_credit_setup(test, m);
++	mt_credit_submit(test, m, ETH_P_IPV6, false);
++	m->connected = false;
++	m->disconnecting = true;
++	netif_stop_queue(m->netdev);
++	/* A truncated TX_FREE must not partially settle even a valid ID. */
++	put_unaligned_le16(sizeof(pkt), pkt);
++	put_unaligned_le16(3, pkt + 2);
++	mt_data_complete(m, pkt, sizeof(pkt));
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, 1U);
++	mt_credit_free(m, 0, 1);
++	KUNIT_EXPECT_TRUE(test, netif_queue_stopped(m->netdev));
++	KUNIT_EXPECT_TRUE(test, m->data_live[0]);
++}
++
++static void mt_credit_missing_reset_test(struct kunit *test)
++{
++	struct mt_link_loss_test *ctx = test->priv;
++	struct mt7932 *m = &ctx->m;
++
++	mt_credit_setup(test, m);
++	/* Lose token zero. Other slots keep returning until wrap. */
++	mt_credit_submit(test, m, ETH_P_IP, false);
++	m->tx[0].desc[0].control = cpu_to_le32(DONE);
++	mt_data_clean(m);
++	for (unsigned int i = 1; i < m->tx[0].count; i++) {
++		mt_credit_submit(test, m, ETH_P_IP, true);
++		m->tx[0].desc[i].control = cpu_to_le32(DONE);
++		mt_credit_free(m, i, i);
++	}
++	KUNIT_ASSERT_TRUE(test, netif_queue_stopped(m->netdev));
++	KUNIT_ASSERT_EQ(test, m->tx[0].queued, 0);
++	KUNIT_ASSERT_EQ(test, m->tx_tokens_pending, 1U);
++	m->netdev->watchdog_timeo = 5 * HZ;
++	mt_data_timeout(m->netdev, 0);
++	flush_work(&m->recover_work);
++	KUNIT_EXPECT_EQ(test, ctx->recovered, 0U);
++	m->tx_progress = jiffies - m->netdev->watchdog_timeo - 1;
++	m->idle.filtering = true;
++	mt_data_timeout(m->netdev, 0);
++	m->idle.filtering = false;
++	m->hif_suspended = true;
++	mt_data_timeout(m->netdev, 0);
++	m->hif_suspended = false;
++	m->bss_absent = true;
++	mt_data_timeout(m->netdev, 0);
++	flush_work(&m->recover_work);
++	KUNIT_EXPECT_EQ(test, ctx->recovered, 0U);
++	m->bss_absent = false;
++	mt_data_timeout(m->netdev, 0);
++	mt_data_timeout(m->netdev, 0);
++	flush_work(&m->recover_work);
++	KUNIT_EXPECT_EQ(test, ctx->recovered, 1U);
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, 1U);
++	KUNIT_EXPECT_TRUE(test, m->data_token[0]);
++	m->stopping = true;
++	mt_data_reset(m);
++	mt_credit_free(m, 0, 0);
++	KUNIT_EXPECT_FALSE(test, m->data_ready);
++	KUNIT_EXPECT_FALSE(test, m->data_live[0]);
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, 0U);
++	KUNIT_EXPECT_EQ(test, m->tx_released, 3ULL);
++	KUNIT_EXPECT_TRUE(test, mt_restart_done(m));
++}
++
++static void mt_credit_wrap_test(struct kunit *test)
++{
++	struct mt_link_loss_test *ctx = test->priv;
++	struct mt7932 *m = &ctx->m;
++	unsigned int i;
++
++	mt_credit_setup(test, m);
++	for (i = 0; i < 4096; i++) {
++		unsigned int slot = i % m->tx[0].count;
++
++		mt_credit_submit(test, m, ETH_P_IP, false);
++		if (i & 1)
++			mt_credit_free(m, slot, slot);
++		m->tx[0].desc[slot].control = cpu_to_le32(DONE);
++		mt_data_clean(m);
++		if (!(i & 1))
++			mt_credit_free(m, slot, slot);
++		KUNIT_ASSERT_FALSE(test, netif_queue_stopped(m->netdev));
++		KUNIT_ASSERT_FALSE(test, m->data_live[slot]);
++	}
++	KUNIT_EXPECT_EQ(test, m->tx_tokens_pending, 0U);
++	KUNIT_EXPECT_EQ(test, m->tx_released, 4096ULL);
++}
++
+ static struct kunit_case mt_link_loss_test_cases[] = {
++	KUNIT_CASE(mt_credit_window_test),
++#if IS_ENABLED(CONFIG_MT7932_AWDL_KUNIT_TEST)
++	KUNIT_CASE(mt_credit_mixed_test),
++#endif
++	KUNIT_CASE(mt_credit_token_first_test),
++	KUNIT_CASE(mt_credit_late_test),
++	KUNIT_CASE(mt_credit_missing_reset_test),
++	KUNIT_CASE(mt_credit_wrap_test),
+ 	KUNIT_CASE(mt_beacon_loss_span_test),
+ 	KUNIT_CASE(mt_beacon_timeout_ends_connection_test),
+ 	KUNIT_CASE(mt_beacon_timeout_recent_rx_test),
+diff --git a/drivers/net/wireless/mediatek/mt7932/mt7932.c b/drivers/net/wireless/mediatek/mt7932/mt7932.c
+index 392a5f0742db5..c0eda281019b7 100644
+--- a/drivers/net/wireless/mediatek/mt7932/mt7932.c
++++ b/drivers/net/wireless/mediatek/mt7932/mt7932.c
+@@ -1239,6 +1239,7 @@ static int mt_retire_dma(struct mt7932 *m)
+ 	if (!ret)
+ 		ret = mt_function_reset(m);
+ 	if (!ret) {
++		mt_data_reset(m);
+ 		m->dma_owned = false;
+ 		/* Probe/remove's framework reference still owns this callback. */
+ 		if (m->module_pinned) {
+diff --git a/drivers/net/wireless/mediatek/mt7932/mt7932.h b/drivers/net/wireless/mediatek/mt7932/mt7932.h
+index f79fc91b9dc88..c0079da4c58fa 100644
+--- a/drivers/net/wireless/mediatek/mt7932/mt7932.h
++++ b/drivers/net/wireless/mediatek/mt7932/mt7932.h
+@@ -41,6 +41,12 @@
+ #define STRIDE 8192
+ #define RX_STRIDE ALIGN(MT7932_RX_CAPACITY, 64)
+ 
++/* A busy download lost the link with 351 TX0 tokens pending despite an
++ * empty DMA ring. At 128 outstanding, 16 consecutive 100 MiB transfers
++ * completed without a disconnect. This is a host window, not a ring size.
++ */
++#define MT7932_TX_TOKEN_LIMIT 128
++
+ DECLARE_EWMA(mt7932_signal, 4, 4)
+ 
+ struct mt7932;
+@@ -248,6 +254,9 @@ struct mt7932 {
+ 	u8 *data_headers, *data_payloads;
+ 	dma_addr_t data_headers_dma, data_payloads_dma;
+ 	bool data_live[512], data_token[512], data_retired[512];
++	/* Both TX0 producers, under data_lock. DMA DONE is independent. */
++	unsigned int tx_tokens_pending;
++	unsigned long tx_progress;
+ 	struct mt7932_duplicate duplicates[17];
+ 	u64 tx_released, rx_ethernet;
+ 	/* Lifetime host RX observations, protected by response_lock. */
+@@ -374,6 +383,11 @@ int mt_cal_procedure(struct mt7932 *m, struct mt7932_cal_piece *pieces,
+ int mt_calibration_gate(struct mt7932 *m);
+ int mt_cal_drain_requests(struct mt7932 *m, const struct firmware *oca);
+ void mt_cal_input_error(struct mt7932 *m, int error, unsigned int tag, const char *stage);
++bool mt_data_room_locked(struct mt7932 *m);
++void mt_data_stop_full_locked(struct mt7932 *m);
++void mt_data_charge_locked(struct mt7932 *m, unsigned int slot);
++void mt_data_reset(struct mt7932 *m);
++void mt_data_timeout(struct net_device *netdev, unsigned int queue);
+ void mt_data_clean_locked(struct mt7932 *m);
+ void mt_data_kick_locked(struct mt7932 *m);
+ void mt_data_clean(struct mt7932 *m);

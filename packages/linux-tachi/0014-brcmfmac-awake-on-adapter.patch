@@ -19,10 +19,10 @@ without a charger on them: it keeps the short naps, as before.
 
 Not yet run on hardware.
 
-Base: aurora-silicon/linux 963c497ef6b6e42fd40e8ff03d91edac632baf95
+Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
 
 diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
-index 0d7d2cb..618cf0c 100644
+index c4d9c8497eec..5c28fea608fb 100644
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
 @@ -10,6 +10,7 @@
@@ -33,34 +33,25 @@ index 0d7d2cb..618cf0c 100644
  #include <linux/suspend.h>
  #include <linux/vmalloc.h>
  #include <net/cfg80211.h>
-@@ -4040,6 +4041,8 @@ static void brcmf_ps_nap_work(struct work_struct *work)
+@@ -4135,6 +4136,8 @@ static void brcmf_ps_nap_work(struct work_struct *work)
  		container_of(to_delayed_work(work), struct brcmf_cfg80211_info,
  			     ps_nap.work);
  	struct brcmf_if *ifp = brcmf_get_ifp(cfg->pub, 0);
 +	/* Asks the SMC and may sleep, so not under ps_nap.lock. */
 +	bool mains = power_supply_is_system_supplied() > 0;
- 	unsigned long frames, now = jiffies, dt;
+ 	unsigned long frames, delta_frames, now = jiffies, dt, flags;
+ 	bool kicked, paused, want_nap, requeue_now;
  	u64 fps;
- 	u32 want_ret, want_bcn_ret;
-@@ -4067,7 +4070,11 @@ static void brcmf_ps_nap_work(struct work_struct *work)
- 
- 	bool queried_dtim = false;
- 
--	if (cfg->ps_nap.idle_ticks >= BRCMF_PS_NAP_IDLE_TICKS) {
-+	/*
-+	 * The two naps below save battery and make replies wait for a beacon.
-+	 * On the charger a quiet link keeps the 200 ms return instead.
-+	 */
-+	if (!mains && cfg->ps_nap.idle_ticks >= BRCMF_PS_NAP_IDLE_TICKS) {
- 		want_ret = BRCMF_PS_NAP_DEEP_TIMEOUT_MS;
- 		if (!cfg->ps_nap.dtim_unsupported &&
- 		    test_bit(BRCMF_VIF_STATUS_CONNECTED, &ifp->vif->sme_state)) {
-@@ -4095,7 +4102,7 @@ static void brcmf_ps_nap_work(struct work_struct *work)
- 			want_dtim = 1;
- 			want_bcn_ret = BRCMF_PS_NAP_BCN_RET_DEFAULT_MS;
+@@ -4180,7 +4183,11 @@ static void brcmf_ps_nap_work(struct work_struct *work)
+ 			cfg->ps_nap.idle_ticks = 0;
  		}
--	} else if (fps <= BRCMF_PS_NAP_BUSY_FPS) {
-+	} else if (!mains && fps <= BRCMF_PS_NAP_BUSY_FPS) {
- 		cfg->ps_nap.dtim_prd_valid = false;
- 		want_ret = BRCMF_PS_NAP_TIMEOUT_MS;
- 		want_dtim = 1;
+ 
+-		if (cfg->ps_nap.idle_ticks >= BRCMF_PS_NAP_IDLE_TICKS)
++		/*
++		 * The nap saves battery and makes replies wait for a beacon.
++		 * On the charger a quiet link keeps the 200 ms return instead.
++		 */
++		if (!mains && cfg->ps_nap.idle_ticks >= BRCMF_PS_NAP_IDLE_TICKS)
+ 			want_ret = BRCMF_PS_NAP_TIMEOUT_MS;
+ 		else if (fps <= BRCMF_PS_NAP_BULK_FPS)
+ 			want_ret = BRCMF_PS_NAP_BUSY_TIMEOUT_MS;
