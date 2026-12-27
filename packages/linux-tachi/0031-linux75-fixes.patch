@@ -1,0 +1,258 @@
+Fixes from Linux 7.5's merge window that Linux 7.4 does not have.
+
+Unchanged from Linus Torvalds' tree. The first one ends a stall of about half
+a minute in fsync() after deleting a large, fragmented file on Btrfs with 16K
+pages (its author measured it on an Apple M5). The next two are cases where
+fsync() returned before the file was safe. The last two are for sched_ext
+schedulers such as scx-tachi. Drop them all when the kernel moves to 7.5, or
+each one when Aurora's 7.4 has it.
+
+Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
+plus Tachi's patches before this one.
+
+Changes:
+  607212bb297c btrfs: speed up steal_from_bitmap_to_front() with a backward word scan
+  1dc49a72e437 btrfs: fix fsync returning before the log is committed
+  cdf31e7ac250 btrfs: fix fsync of an evicted file logged only as existing
+  822f7ebbcd14 sched_ext, sched/fair: Flush removed fair load on scx_switched_all
+  77a227669756 sched/core: Preserve WF_RQ_SELECTED across queued wakeups
+
+diff --git a/fs/btrfs/free-space-cache.c b/fs/btrfs/free-space-cache.c
+index c90ba5f6a8bb27..d6bdc421f578eb 100644
+--- a/fs/btrfs/free-space-cache.c
++++ b/fs/btrfs/free-space-cache.c
+@@ -1269,6 +1269,26 @@ static bool steal_from_bitmap_to_end(struct btrfs_free_space_ctl *ctl,
+ 	return true;
+ }
+ 
++/*
++ * Return the index of the last clear bit at or below @bit, or ULONG_MAX if
++ * bits 0 to @bit are all set.  Scan backwards a word at a time, so the cost
++ * follows the length of the run of set bits that ends at @bit rather than the
++ * number of clear bits below it.
++ */
++static unsigned long find_last_clear_bit_upto(const unsigned long *bitmap,
++					      unsigned long bit)
++{
++	unsigned long idx = BIT_WORD(bit);
++	unsigned long word = ~bitmap[idx] & BITMAP_LAST_WORD_MASK(bit + 1);
++
++	while (!word) {
++		if (idx == 0)
++			return ULONG_MAX;
++		word = ~bitmap[--idx];
++	}
++	return idx * BITS_PER_LONG + __fls(word);
++}
++
+ static bool steal_from_bitmap_to_front(struct btrfs_free_space_ctl *ctl,
+ 				       struct btrfs_free_space *info,
+ 				       bool update_stat)
+@@ -1277,7 +1297,6 @@ static bool steal_from_bitmap_to_front(struct btrfs_free_space_ctl *ctl,
+ 	struct btrfs_free_space *bitmap;
+ 	u64 bitmap_offset;
+ 	unsigned long i;
+-	unsigned long j;
+ 	unsigned long prev_j;
+ 	u64 bytes;
+ 
+@@ -1294,13 +1313,8 @@ static bool steal_from_bitmap_to_front(struct btrfs_free_space_ctl *ctl,
+ 		return false;
+ 
+ 	i = offset_to_bit(bitmap->offset, unit, info->offset) - 1;
+-	j = 0;
+-	prev_j = (unsigned long)-1;
+-	for_each_clear_bit_from(j, bitmap->bitmap, BITS_PER_BITMAP) {
+-		if (j > i)
+-			break;
+-		prev_j = j;
+-	}
++	prev_j = find_last_clear_bit_upto(bitmap->bitmap,
++					  min(i, BITS_PER_BITMAP - 1));
+ 	if (prev_j == i)
+ 		return false;
+ 
+diff --git a/fs/btrfs/btrfs_inode.h b/fs/btrfs/btrfs_inode.h
+index c9893a1e433b6d..289d29a2591537 100644
+--- a/fs/btrfs/btrfs_inode.h
++++ b/fs/btrfs/btrfs_inode.h
+@@ -215,7 +215,7 @@ struct btrfs_inode {
+ 	u64 logged_trans;
+ 
+ 	/*
+-	 * Log transaction ID when this inode was last modified.
++	 * Log transaction ID when this inode was last modified or logged.
+ 	 * Protected by 'lock'.
+ 	 */
+ 	int last_sub_trans;
+diff --git a/fs/btrfs/disk-io.c b/fs/btrfs/disk-io.c
+index fde9f4c4ea1145..0b9868b3f60b92 100644
+--- a/fs/btrfs/disk-io.c
++++ b/fs/btrfs/disk-io.c
+@@ -991,7 +991,7 @@ int btrfs_add_log_tree(struct btrfs_trans_handle *trans,
+ 	root->log_root = log_root;
+ 	btrfs_set_root_log_transid(root, 0);
+ 	root->log_transid_committed = -1;
+-	btrfs_set_root_last_log_commit(root, 0);
++	btrfs_set_root_last_log_commit(root, -1);
+ 	return 0;
+ }
+ 
+diff --git a/fs/btrfs/tree-log.c b/fs/btrfs/tree-log.c
+index 12b14b45440bd5..3f89b2f9a65d54 100644
+--- a/fs/btrfs/tree-log.c
++++ b/fs/btrfs/tree-log.c
+@@ -3575,10 +3575,9 @@ int btrfs_sync_log(struct btrfs_trans_handle *trans,
+ 	 * root->log_commit[index1] to false and any task attempting to sync the
+ 	 * log must wait for the previous log transaction to commit if it's
+ 	 * still in progress or wait for the current log transaction commit if
+-	 * someone else already started it. We use <= and not < because the
+-	 * first log transaction has an ID of 0.
++	 * someone else already started it.
+ 	 */
+-	ASSERT(btrfs_get_root_last_log_commit(root) <= log_transid,
++	ASSERT(btrfs_get_root_last_log_commit(root) < log_transid,
+ 	       "last_log_commit(root)=%d log_transid=%d",
+ 	       btrfs_get_root_last_log_commit(root), log_transid);
+ 	btrfs_set_root_last_log_commit(root, log_transid);
+@@ -7271,8 +7270,10 @@ static int btrfs_log_inode(struct btrfs_trans_handle *trans,
+ 	 *    a power failure unless the log was synced as part of an fsync
+ 	 *    against any other unrelated inode.
+ 	 */
+-	if (!ctx->logging_new_name && log_mode != LOG_INODE_EXISTS)
++	if (!ctx->logging_new_name && log_mode != LOG_INODE_EXISTS) {
++		inode->last_sub_trans = ctx->log_transid;
+ 		inode->last_log_commit = inode->last_sub_trans;
++	}
+ 	spin_unlock(&inode->lock);
+ 
+ 	/*
+diff --git a/fs/btrfs/inode.c b/fs/btrfs/inode.c
+index e0ac9e76902bff..906b1cf38607c6 100644
+--- a/fs/btrfs/inode.c
++++ b/fs/btrfs/inode.c
+@@ -8057,7 +8057,7 @@ struct inode *btrfs_alloc_inode(struct super_block *sb)
+ 	ei->dir_index = 0;
+ 	ei->last_unlink_trans = 0;
+ 	ei->last_reflink_trans = 0;
+-	ei->last_log_commit = 0;
++	ei->last_log_commit = -1;
+ 
+ 	spin_lock_init(&ei->lock);
+ 	ei->outstanding_extents = 0;
+diff --git a/kernel/sched/ext/ext.c b/kernel/sched/ext/ext.c
+index e3d1bb3fadd84b..3de39e03b42033 100644
+--- a/kernel/sched/ext/ext.c
++++ b/kernel/sched/ext/ext.c
+@@ -8672,6 +8672,10 @@ static void scx_root_enable_workfn(struct kthread_work *work)
+ 	 * back to the RT class. The matching ext_server attach already
+ 	 * happened earlier; this only releases bandwidth and cannot fail.
+ 	 *
++	 * Also flush pending cfs_rq->removed entries on empty cfs_rqs
++	 * and propagate them to rq->cfs.avg in one pass before
++	 * periodic fair updates stop.
++	 *
+ 	 * In partial mode keep fair_server attached.
+ 	 */
+ 	if (scx_switched_all()) {
+@@ -8681,6 +8685,7 @@ static void scx_root_enable_workfn(struct kthread_work *work)
+ 			guard(rq_lock_irqsave)(rq);
+ 			update_rq_clock(rq);
+ 			dl_server_detach_bw(&rq->fair_server);
++			__sched_balance_update_blocked_averages(rq);
+ 		}
+ 	}
+ 
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 0e279a7768754a..796ba56886a03d 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -11606,10 +11606,15 @@ static unsigned long task_h_load(struct task_struct *p)
+ }
+ #endif /* !CONFIG_FAIR_GROUP_SCHED */
+ 
+-static void __sched_balance_update_blocked_averages(struct rq *rq)
++/*
++ * Update blocked PELT averages for fair and other classes on @rq.
++ * Caller must hold @rq's lock and have updated @rq's clock.
++ */
++void __sched_balance_update_blocked_averages(struct rq *rq)
+ {
+ 	bool decayed = false, done = true;
+ 
++	lockdep_assert_rq_held(rq);
+ 	update_blocked_load_tick(rq);
+ 
+ 	decayed |= __update_blocked_others(rq, &done);
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+index 9e7993256c817f..d14e5d776b3c6a 100644
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -2953,6 +2953,7 @@ extern struct task_struct *pick_task_idle(struct rq *rq, struct rq_flags *rf);
+ extern void update_group_capacity(struct sched_domain *sd, int cpu);
+ 
+ extern void sched_balance_trigger(struct rq *rq);
++void __sched_balance_update_blocked_averages(struct rq *rq);
+ 
+ extern int __set_cpus_allowed_ptr(struct task_struct *p, struct affinity_context *ctx);
+ extern void set_cpus_allowed_common(struct task_struct *p, struct affinity_context *ctx);
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index dac15ec36d1ef9..0ee69181157c99 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1005,7 +1005,7 @@ struct task_struct {
+ 	/* Unserialized, strictly 'current' */
+ 
+ 	/*
+-	 * This field must not be in the scheduler word above due to wakelist
++	 * These fields must not be in the scheduler word above due to wakelist
+ 	 * queueing no longer being serialized by p->on_cpu. However:
+ 	 *
+ 	 * p->XXX = X;			ttwu()
+@@ -1015,9 +1015,11 @@ struct task_struct {
+ 	 *     p->on_rq = 0;			p->sched_remote_wakeup = Y;
+ 	 *
+ 	 * guarantees all stores of 'current' are visible before
+-	 * ->sched_remote_wakeup gets used, so it can be in this word.
++	 * ->sched_remote_wakeup and ->sched_rq_selected get used, so they can
++	 * be in this word.
+ 	 */
+ 	unsigned			sched_remote_wakeup:1;
++	unsigned			sched_rq_selected:1;
+ #ifdef CONFIG_RT_MUTEXES
+ 	unsigned			sched_rt_mutex:1;
+ #endif
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 2f46922982f326..8a81295c29802d 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -3946,13 +3946,20 @@ void sched_ttwu_pending(void *arg)
+ 	update_rq_clock(rq);
+ 
+ 	llist_for_each_entry_safe(p, t, llist, wake_entry.llist) {
++		int wake_flags = 0;
++
+ 		if (WARN_ON_ONCE(p->on_cpu))
+ 			smp_cond_load_acquire(&p->on_cpu, !VAL);
+ 
+ 		if (WARN_ON_ONCE(task_cpu(p) != cpu_of(rq)))
+ 			set_task_cpu(p, cpu_of(rq));
+ 
+-		ttwu_do_activate(rq, p, p->sched_remote_wakeup ? WF_MIGRATED : 0, &rf);
++		if (p->sched_remote_wakeup)
++			wake_flags |= WF_MIGRATED;
++		if (p->sched_rq_selected)
++			wake_flags |= WF_RQ_SELECTED;
++
++		ttwu_do_activate(rq, p, wake_flags, &rf);
+ 	}
+ 
+ 	/*
+@@ -3996,6 +4003,7 @@ static void __ttwu_queue_wakelist(struct task_struct *p, int cpu, int wake_flags
+ 	struct rq *rq = cpu_rq(cpu);
+ 
+ 	p->sched_remote_wakeup = !!(wake_flags & WF_MIGRATED);
++	p->sched_rq_selected = !!(wake_flags & WF_RQ_SELECTED);
+ 
+ 	WRITE_ONCE(rq->ttwu_pending, 1);
+ #ifdef CONFIG_SMP

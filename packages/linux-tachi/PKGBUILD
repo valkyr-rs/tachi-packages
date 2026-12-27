@@ -9,7 +9,7 @@
 
 _auroraver=7.4.0
 _aurorarel=22
-pkgrel=1.1
+pkgrel=1.2
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
@@ -86,6 +86,7 @@ source=(validate-config.py "linux-${_commit}.tar.gz::https://codeload.github.com
         "0021-aurora-feed-graphics.patch"
         "0022-aurora-feed-screen-bluetooth.patch"
         "0030-aurora24-release-fixes.patch"
+        "0031-linux75-fixes.patch"
         "tachi_clut224.ppm"
         "tachi.config")
 sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
@@ -110,6 +111,7 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             'e542c5ebf21b5da30420b42cfd299e5691dd28ff9f5602943401e74d80b2134f'
             'df737347145f59736f2b980f2924aeb571999b0e3efb0bcefb6829d7f23e3263'
             'e0a3823b307428f9fce5f2fc01c2ffb729a835784c8a5672d0cb70c97005c844'
+            'f10018b0985b4000444b3d0241ade7688536483b86574c12b66fcbcfa86300b2'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
             'e3d3c9475638862ea5b000bec6a993ebe777a9505d4a3581870d0c69fa41f8f4')
 
