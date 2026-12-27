@@ -1,0 +1,116 @@
+Five fixes to the open Aurora pull requests in 0021 and 0022, for the 32-core
+M4 Max and the M4 Max's external displays. Drop each one when Aurora's own
+version of that request has it.
+
+- drm/aurora: a second render pair is only given back once its pool's free
+  lists have settled, on every path and not only in reclaim_render_siblings().
+- drm/aurora: a second render pair that is busy and cannot grow no longer
+  makes the whole kick fail. The renders go to the first pair.
+- drm/aurora: connect clpc_is_ultra_light() to the C side. Pull request 7470
+  has it return false, as the C side came with 7469 and 7535.
+- drm/apple: t6041_ext_idle: note that the display's power is on again after
+  a sleep, or a failed idle stays failed and stops the next sleep.
+- drm/apple: t6041_power_status no longer waits for a display that is being
+  removed, which waits for the file's readers.
+
+Not yet run on hardware.
+
+Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
+plus Tachi's patches before this one.
+
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -21239,8 +21239,15 @@
+ 	WRITE_ONCE(dcp->s2r_fw_down, false);
+ 	dcp->t6041_ext_seen = false;
+ 	if (dcp->t6041_ext_idle &&
+-	    READ_ONCE(dcp->ext_idle_state) == DCP_EXT_IDLE_FAILED)
++	    READ_ONCE(dcp->ext_idle_state) == DCP_EXT_IDLE_FAILED) {
++		/* dcp_ext_domains_on() powered them above: else it stays failed. */
++		if (dcp->ext_idle_initialized) {
++			guard(mutex)(&dcp->ext_idle_lock);
++			dcp->ext_idle_power = DCP_EXT_POWER_ON;
++			dcp->ext_idle_domains_off = false;
++		}
+ 		dcp_ext_idle_open(dcp);
++	}
+ 	/* The restarted firmware has no mode and its pipe is off. */
+ 	WRITE_ONCE(dcp->mode_state.valid, false);
+ 	if (dcp->fw_compat == DCP_FIRMWARE_V_26_6_DESKTOP) {
+@@ -21920,7 +21927,14 @@
+ 	char line[192];
+ 	int dp2hdmi_val;
+ 
+-	device_lock(dev);
++	/*
++	 * Removing a display takes this lock first and then waits for the
++	 * readers of its debugfs files, this one among them: never wait here.
++	 */
++	if (!device_trylock(dev)) {
++		seq_printf(m, "%s busy\n", dev_name(dev));
++		return 0;
++	}
+ 	dcp = dev_get_drvdata(dev);
+ 	if (!dcp) {
+ 		device_unlock(dev);
+--- a/drivers/gpu/drm/aurora/fw.rs
++++ b/drivers/gpu/drm/aurora/fw.rs
+@@ -11922,8 +11922,16 @@
+         self.clpc_poking.fetch_sub(1, Ordering::Release);
+     }
+ 
++    /// Whether the GPU runs at its lowest effort now, where every pass takes longer.
+     fn clpc_is_ultra_light(&self) -> bool {
+-        false
++        if self.spec.is_classic() || self.clpc_raw.load(Ordering::Relaxed) == 0 {
++            return false;
++        }
++        self.clpc_poking.fetch_add(1, Ordering::SeqCst);
++        let raw = self.clpc_raw.load(Ordering::SeqCst) as usize as *const shim::ClpcCtx;
++        let ultra_light = !raw.is_null() && shim::clpc_is_ultra_light(raw);
++        self.clpc_poking.fetch_sub(1, Ordering::Release);
++        ultra_light
+     }
+ 
+     fn sksm_clpc_busy_drained(&self, poke_seq: u64) {
+--- a/drivers/gpu/drm/aurora/queue.rs
++++ b/drivers/gpu/drm/aurora/queue.rs
+@@ -16227,10 +16227,13 @@
+                         g17p_rend_blocks,
+                     )
+                 });
+-                /* An idle G17P second pair that cannot grow is given back: its renders run on
+-                 * the first pair. */
+-                if prepared.is_err() && pair == 1 && !is_m5
+-                    && self.drop_idle_render_sibling(Some(RENDER_SIBLING_BACKOFF_NS)) {
++                /* A G17P second pair that cannot grow is given back when idle. One still at
++                 * work goes at a later kick. Either way this kick's renders run on the first
++                 * pair, which is ready: the second is only a gain in speed. */
++                if prepared.is_err() && pair == 1 && !is_m5 {
++                    if !self.drop_idle_render_sibling(Some(RENDER_SIBLING_BACKOFF_NS)) {
++                        self.inner.lock().render_sibling_drop = true;
++                    }
+                     continue;
+                 }
+                 prepared?;
+@@ -17886,8 +17889,10 @@
+         }
+         g.render_sibling.as_ref().is_some_and(|sib| {
+             // The firmware may still have to read an install item before any work runs.
++            // Nor may its pool's free lists still be settling.
+             sib.graph.items_consumed()
+                 && sib.graph.is_drained()
++                && sib.graph.pool_settled()
+                 && !sib.graph.ctx.killed()
+                 && !self.fw.channel_ack_pending(&sib.graph.qids(), true)
+                 && !sib.slot.traversal_running()
+--- a/drivers/gpu/drm/aurora/shim.rs
++++ b/drivers/gpu/drm/aurora/shim.rs
+@@ -477,6 +477,7 @@
+     );
+     fn clpc_idle_reset => aurora_shim_clpc_idle_reset(ctx: *mut ClpcCtx);
+     fn clpc_clear_busy => aurora_shim_clpc_clear_busy(ctx: *mut ClpcCtx);
++    fn clpc_is_ultra_light => aurora_shim_clpc_is_ultra_light(ctx: *const ClpcCtx) -> bool;
+     fn clpc_poke_seq => aurora_shim_clpc_poke_seq(ctx: *const ClpcCtx) -> u64;
+     fn clpc_drained => aurora_shim_clpc_drained(ctx: *mut ClpcCtx, poke_seq: u64);
+     fn stage_a_sysfs_unregister => aurora_shim_stage_a_sysfs_unregister(

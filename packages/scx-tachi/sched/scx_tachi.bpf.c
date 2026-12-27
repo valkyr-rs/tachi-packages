@@ -218,6 +218,8 @@ bool cpus_ranked;
 struct cpu_ctx {
 	/* The CPU's queue. */
 	struct scx_edq edq;
+	/* When to look for a task that has waited too long, see move_overdue(). */
+	u32 look_at;
 	/*
 	 * The CPU's virtual clock, on a cache line of its own: the queue's
 	 * lock is written by every CPU that steals from it or queues on it.
@@ -2439,6 +2441,31 @@ static __noinline bool move_own(s32 cpu, u64 clock)
 	return false;
 }
 
+/*
+ * Move the task that has waited longest in the queue of @cpu to its local DSQ,
+ * if that is too long: the kernel ends the scheduler for everybody when one
+ * task waits as long as timeout_ms. See bounds.h.
+ */
+static __noinline bool move_overdue(s32 cpu)
+{
+	cpu_ctx_t *cctx = cpu_ctx(cpu);
+	task_ctx_t *tctx;
+	u32 now;
+
+	if (!cctx || !scx_edq_nr_queued(&cctx->edq))
+		return false;
+	now = scx_bpf_now() >> OVERDUE_SHIFT;
+	if (look_later(cctx->look_at, now) || !scx_bpf_dispatch_nr_slots())
+		return false;
+	tctx = (task_ctx_t *)scx_edq_pop_oldest(&cctx->edq, now, OVERDUE, true);
+	if (!tctx) {
+		cctx->look_at = now + OVERDUE_LOOK;
+		return false;
+	}
+	cctx->look_at = now + OVERDUE_AGAIN;
+	return dispatch_popped(tctx, cpu);
+}
+
 /* How many queued tasks a steal looks at, from the head of the queue. */
 #define STEAL_SCAN	8
 
@@ -3725,6 +3752,10 @@ void BPF_STRUCT_OPS(bpfland_dispatch, s32 cpu, struct task_struct *prev)
 			COUNT(called);
 		}
 	}
+
+	/* Before the one that ran here may go on: it could do so forever. */
+	if (!handover && move_overdue(cpu))
+		return;
 
 	u64 next_slice;
 	if (prev && !handover && keep_running(prev, cpu, &next_slice)) {

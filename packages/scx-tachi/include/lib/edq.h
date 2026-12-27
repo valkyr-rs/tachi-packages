@@ -27,6 +27,8 @@ struct scx_edq_node {
 	u64 min_slice;
 	u64 seq;
 	u32 color;
+	/* When it was queued, in units of 1 << 20 ns. */
+	u32 since;
 };
 
 struct scx_edq_task {
@@ -79,6 +81,7 @@ int scx_edq_remove(scx_edq_t __arg_arena *edq,
 int scx_edq_try_remove(scx_edq_t __arg_arena *edq,
 			scx_edq_task_t __arg_arena *task);
 u64 scx_edq_pop(scx_edq_t __arg_arena *edq, bool hold);
+u64 scx_edq_pop_oldest(scx_edq_t __arg_arena *edq, u32 now, u32 age, bool hold);
 u64 scx_edq_pop_first_eligible(scx_edq_t __arg_arena *edq, u64 cutoff,
 				 bool hold);
 u64 scx_edq_pop_first_eligible_or_first(scx_edq_t __arg_arena *edq,

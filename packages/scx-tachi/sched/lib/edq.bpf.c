@@ -418,6 +418,7 @@ int scx_edq_insert(scx_edq_t __arg_arena *edq,
 	node->deadline = deadline;
 	node->eligibility = eligibility;
 	node->min_eligibility = eligibility;
+	node->since = scx_bpf_now() >> 20;
 	node->slice = slice;
 	node->min_slice = slice;
 	node->seq = edq->seq++;
@@ -558,6 +559,37 @@ u64 scx_edq_pop(scx_edq_t __arg_arena *edq, bool hold)
 	if (ret)
 		return 0;
 	task = pop_node_locked(edq, edq->first, hold);
+	scx_edq_unlock(edq);
+	return task;
+}
+
+/*
+ * Pop the task that has been queued the longest, whatever its deadline, if
+ * that is at least @age at @now, both in units of 1 << 20 ns. This looks at
+ * every task in the queue: it is for now and then, not for every pick.
+ */
+__weak
+u64 scx_edq_pop_oldest(scx_edq_t __arg_arena *edq, u32 now, u32 age, bool hold)
+{
+	scx_edq_node_t *node, *oldest = NULL;
+	s32 most = (s32)age - 1;
+	u64 task = 0;
+	int ret;
+
+	ret = scx_edq_lock(edq);
+	if (ret)
+		return 0;
+	node = edq->first;
+	while (node && can_loop) {
+		s32 waited = now - node->since;
+
+		if (waited > most) {
+			most = waited;
+			oldest = node;
+		}
+		node = next_node(node);
+	}
+	task = pop_node_locked(edq, oldest, hold);
 	scx_edq_unlock(edq);
 	return task;
 }

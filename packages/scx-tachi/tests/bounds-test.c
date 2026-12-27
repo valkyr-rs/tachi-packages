@@ -39,16 +39,19 @@ static void queue(struct task *t, u64 clock, u64 load, unsigned int cap, u64 sli
 }
 
 /* Task 0, of weight @low, beside @hogs busy ones for two minutes, the first
- * @from of them alone for the first minute. Returns its longest wait. */
-static u64 longest_wait(int hogs, int from, u64 low, u64 weight, unsigned int cap, u64 slice, u64 *share)
+ * @from of them alone for the first minute. The others, of weight @late, come
+ * right after task 0 was queued. Returns the longest wait of any task. */
+static u64 longest_wait_late(int hogs, int from, u64 low, u64 weight, u64 late, unsigned int cap, u64 slice,
+			     u64 *share)
 {
 	static struct task t[MAX_HOGS + 1];
 	u64 clock = 1000000000, now = 0, end = 120000000000ULL;
 	int n = from, cur = 1;
-	u64 load = low + (u64)n * weight;
+	u64 load = low + (u64)n * weight, longest = 0;
+	unsigned int look_at = 0;
 
 	for (int i = 0; i <= hogs; i++) {
-		t[i] = (struct task){ .weight = i ? weight : low, .vtime = clock, .run = slice };
+		t[i] = (struct task){ .weight = !i ? low : i <= from ? weight : late, .vtime = clock, .run = slice };
 		queue(&t[i], clock, load, cap, slice);
 	}
 	while (now < end) {
@@ -60,11 +63,11 @@ static u64 longest_wait(int hogs, int from, u64 low, u64 weight, unsigned int ca
 		clock += p->run * cap / 1024 * 1024 / load;
 		p->vtime += scale(p, p->run * cap / 1024);
 		p->last = now;
-		if (n < hogs && now > end / 2) {
+		if (n < hogs && now > end / 2 && cur == 0) {
 			for (; n < hogs; n++) {
 				t[n + 1].vtime = clock;
 				t[n + 1].last = now;
-				load += weight;
+				load += late;
 				queue(&t[n + 1], clock, load, cap, slice);
 			}
 		}
@@ -76,19 +79,38 @@ static u64 longest_wait(int hogs, int from, u64 low, u64 weight, unsigned int ca
 			if (!before(clock, t[i].vtime) && (best < 0 || before(t[i].deadline, t[best].deadline)))
 				best = i;
 		}
-		if (!before(clock, p->vtime) &&
+		/* As move_overdue(). */
+		int oldest = -1;
+		unsigned int ms = now >> OVERDUE_SHIFT;
+		if (!look_later(look_at, ms)) {
+			for (int i = 0; i <= n; i++)
+				if (i != cur && is_overdue(t[i].last >> OVERDUE_SHIFT, ms) &&
+				    (oldest < 0 || t[i].last < t[oldest].last))
+					oldest = i;
+			look_at = ms + (oldest < 0 ? OVERDUE_LOOK : OVERDUE_AGAIN);
+		}
+		if (oldest < 0 && !before(clock, p->vtime) &&
 		    (best < 0 || !before(t[best].deadline, p->vtime + scale(p, slice))))
 			continue;
 		queue(p, clock, load, cap, slice);
-		cur = best >= 0 ? best : first;
+		cur = oldest >= 0 ? oldest : best >= 0 ? best : first;
 		if (now - t[cur].last > t[cur].longest)
 			t[cur].longest = now - t[cur].last;
 	}
-	if (cur && now - t[0].last > t[0].longest)
-		t[0].longest = now - t[0].last;
+	for (int i = 0; i <= n; i++) {
+		if (i != cur && now - t[i].last > t[i].longest)
+			t[i].longest = now - t[i].last;
+		if (t[i].longest > longest)
+			longest = t[i].longest;
+	}
 	if (share)
 		*share = t[0].got * 1000 / now; /* in thousandths */
-	return t[0].longest;
+	return longest;
+}
+
+static u64 longest_wait(int hogs, int from, u64 low, u64 weight, unsigned int cap, u64 slice, u64 *share)
+{
+	return longest_wait_late(hogs, from, low, weight, weight, cap, slice, share);
 }
 
 int main(void)
@@ -118,6 +140,15 @@ int main(void)
 	CHECK(longest_wait(8, 8, 3, 88761, 1024, slice, NULL) < WATCHDOG_NS / 3);
 	/* Fifteen more busy tasks arrive while it waits. */
 	CHECK(longest_wait(16, 1, 3, 1024, 1024, slice, NULL) < WATCHDOG_NS);
+	/* Tasks at nice -20 arrive while it waits, from one to many. */
+	for (int hogs = 2; hogs <= MAX_HOGS; hogs += hogs < 12 ? 1 : 13)
+		for (unsigned int cap = 128; cap <= 1024; cap *= 2)
+			for (u64 low = 3; low <= 15; low += 12)
+				CHECK(longest_wait_late(hogs, 1, low, 1024, 88761, cap, slice, NULL) < WATCHDOG_NS / 2);
+	/* A look is due when it is planned, and when the plan is from long ago. */
+	CHECK(look_later(1256, 1000) && !look_later(1000, 1000) && !look_later(999, 1000));
+	CHECK(!look_later(0, 3000000000U) && look_later(100, 0U - 100));
+	CHECK(is_overdue(1000, 5000) && !is_overdue(1000, 4999) && !is_overdue(1000, 999));
 	/* It still gets next to nothing. */
 	longest_wait(1, 1, 3, 1024, 1024, slice, &share);
 	CHECK(share <= 6);
