@@ -1,0 +1,449 @@
+diff --git a/gsk/gpu/gskgpucachedglyph.c b/gsk/gpu/gskgpucachedglyph.c
+index 223ff28..70c28be 100644
+--- a/gsk/gpu/gskgpucachedglyph.c
++++ b/gsk/gpu/gskgpucachedglyph.c
+@@ -92,6 +92,7 @@ typedef struct
+ {
+   PangoFont *font;
+   PangoGlyph glyph;
++  gboolean is_color;
+ } DrawGlyph;
+ 
+ static void
+@@ -110,7 +111,14 @@ draw_glyph (gpointer  data,
+   DrawGlyph *dg = (DrawGlyph *) data;
+   PangoRectangle ink_rect = { 0, };
+ 
+-  /* Draw glyph */
++  /* Draw glyph.
++   * For monochrome glyph masks, use CAIRO_OPERATOR_SOURCE on the freshly
++   * cleared atlas tile so the GPU receives pure linear FreeType coverage
++   * (avoiding double-correction if cairo-clearstem is active) and applies
++   * Clearstem coverage correction once in gskgpucolorize.glsl.
++   */
++  if (!dg->is_color)
++    cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
+   cairo_set_source_rgba (cr, 1, 1, 1, 1);
+ 
+   /* The pango code for drawing hex boxes uses the glyph width */
+@@ -152,6 +160,7 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+                              GskGpuFrame            *frame,
+                              PangoFont              *font,
+                              PangoGlyph              glyph,
++                             gboolean                is_color,
+                              GskGpuGlyphLookupFlags  flags,
+                              float                   scale,
+                              graphene_rect_t        *out_bounds,
+@@ -245,7 +254,8 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+                                 draw_glyph_print,
+                                 g_memdup2 (&(DrawGlyph) {
+                                   .font = g_object_ref (scaled_font),
+-                                  .glyph = glyph
++                                  .glyph = glyph,
++                                  .is_color = is_color
+                                 }, sizeof (DrawGlyph)),
+                                 draw_glyph_free);
+ 
+diff --git a/gsk/gpu/gskgpucachedglyphprivate.h b/gsk/gpu/gskgpucachedglyphprivate.h
+index 09eeec3..e40d42a 100644
+--- a/gsk/gpu/gskgpucachedglyphprivate.h
++++ b/gsk/gpu/gskgpucachedglyphprivate.h
+@@ -23,6 +23,7 @@ GskGpuImage *           gsk_gpu_cached_glyph_lookup                     (GskGpuC
+                                                                          GskGpuFrame            *frame,
+                                                                          PangoFont              *font,
+                                                                          PangoGlyph              glyph,
++                                                                         gboolean                is_color,
+                                                                          GskGpuGlyphLookupFlags  flags,
+                                                                          float                   scale,
+                                                                          graphene_rect_t        *out_bounds,
+diff --git a/gsk/gpu/gskgpunodeprocessor.c b/gsk/gpu/gskgpunodeprocessor.c
+index c5bb9e3..ec4fc8e 100644
+--- a/gsk/gpu/gskgpunodeprocessor.c
++++ b/gsk/gpu/gskgpunodeprocessor.c
+@@ -2203,7 +2203,8 @@ gsk_gpu_node_processor_add_shadow_node (GskGpuRenderPass *self,
+                                image,
+                                GSK_GPU_SAMPLER_TRANSPARENT,
+                                &tex_rect,
+-                               &shadow->color);
++                               &shadow->color,
++                               graphene_vec4_zero ());
+           gsk_gpu_render_pass_pop_translate (self, &storage);
+         }
+       else
+@@ -2554,7 +2555,8 @@ gsk_gpu_node_processor_add_mask_node (GskGpuRenderPass *self,
+                                mask_image,
+                                GSK_GPU_SAMPLER_DEFAULT,
+                                &mask_rect,
+-                               color);
++                               color,
++                               graphene_vec4_zero ());
+         }
+       else
+         {
+@@ -2604,6 +2606,195 @@ gsk_gpu_node_processor_add_mask_node (GskGpuRenderPass *self,
+   g_object_unref (mask_image);
+ }
+ 
++/* Clearstem v2: unified foreground-aware text coverage correction for GSK GPU.
++ *
++ * Strictly opt-in (defaults to OFF / unmodified upstream GTK4 unless
++ * configured via CLEARSTEM_GTK_GAMMA, CLEARSTEM_MODE, or CLEARSTEM_CAIRO_GAMMA).
++ *
++ * Uses the exact same IEC 61966-2-1 sRGB EOTF/OETF + Rec. 709 linear luminance
++ * and coverage models as cairo-clearstem:
++ *   - Mode 1 (linear / Skia SkMaskGamma): "accurate", "coretext", "linear:<gamma>,<contrast>"
++ *   - Mode 2 (perceptual OLED/HiDPI):     "oled", "balanced", "retina", "perceptual:<d>,<l>", "<d>,<l>"
++ *   - Mode 0 (off / stock):               unset, "0", "off", "stock", "none"
++ */
++typedef struct
++{
++  int mode;     /* 0 = off, 1 = linear (SkMaskGamma), 2 = perceptual */
++  float p1;     /* mode 1: gamma (0=sRGB); mode 2: g_dark */
++  float p2;     /* mode 1: contrast;       mode 2: g_light */
++} ClearstemGtkConfig;
++
++static double
++clearstem_srgb_to_linear (double c)
++{
++  if (c <= 0.0)
++    return 0.0;
++  if (c >= 1.0)
++    return 1.0;
++  if (c <= 0.04045)
++    return c / 12.92;
++  return pow ((c + 0.055) / 1.055, 2.4);
++}
++
++static double
++clearstem_srgb_from_linear (double y)
++{
++  if (y <= 0.0)
++    return 0.0;
++  if (y >= 1.0)
++    return 1.0;
++  if (y <= 0.0031308)
++    return y * 12.92;
++  return 1.055 * pow (y, 1.0 / 2.4) - 0.055;
++}
++
++static void
++clearstem_get_gtk_config (ClearstemGtkConfig *out)
++{
++  static gsize init_once = 0;
++  static ClearstemGtkConfig cfg = { 0, 0.0f, 0.0f };
++
++  if (g_once_init_enter (&init_once))
++    {
++      const char *env = g_getenv ("CLEARSTEM_GTK_GAMMA");
++      if (env == NULL || *env == '\0')
++        env = g_getenv ("CLEARSTEM_MODE");
++      if (env == NULL || *env == '\0')
++        env = g_getenv ("CLEARSTEM_CAIRO_GAMMA");
++
++      if (env != NULL && *env != '\0')
++        {
++          if (g_strcmp0 (env, "0") == 0 ||
++              g_strcmp0 (env, "off") == 0 ||
++              g_strcmp0 (env, "stock") == 0 ||
++              g_strcmp0 (env, "none") == 0)
++            {
++              cfg.mode = 0;
++            }
++          else if (g_strcmp0 (env, "accurate") == 0 ||
++                   g_strcmp0 (env, "linear") == 0)
++            {
++              cfg.mode = 1;
++              cfg.p1 = 0.0f; /* exact IEC 61966-2-1 sRGB */
++              cfg.p2 = 0.0f;
++            }
++          else if (g_strcmp0 (env, "coretext") == 0)
++            {
++              cfg.mode = 1;
++              cfg.p1 = 1.8f;
++              cfg.p2 = 0.25f;
++            }
++          else if (g_strcmp0 (env, "oled") == 0 ||
++                   g_strcmp0 (env, "balanced") == 0 ||
++                   g_strcmp0 (env, "1") == 0)
++            {
++              cfg.mode = 2;
++              cfg.p1 = 1.45f;
++              cfg.p2 = 0.90f;
++            }
++          else if (g_strcmp0 (env, "retina") == 0)
++            {
++              cfg.mode = 2;
++              cfg.p1 = 1.35f;
++              cfg.p2 = 0.92f;
++            }
++          else if (g_str_has_prefix (env, "linear:"))
++            {
++              const char *s = env + 7;
++              const char *sep = NULL;
++              cfg.mode = 1;
++              cfg.p1 = 0.0f;
++              cfg.p2 = 0.0f;
++              if (g_str_has_prefix (s, "srgb"))
++                {
++                  cfg.p1 = 0.0f;
++                  sep = s + 4;
++                }
++              else
++                {
++                  char *end1 = NULL;
++                  double d1 = g_ascii_strtod (s, &end1);
++                  if (end1 != s)
++                    {
++                      cfg.p1 = (d1 <= 0.0) ? 0.0f : (float) CLAMP (d1, 1.0, 3.0);
++                      sep = end1;
++                    }
++                }
++              if (sep != NULL && (*sep == ',' || *sep == ':' || *sep == ' '))
++                {
++                  char *end2 = NULL;
++                  double d2 = g_ascii_strtod (sep + 1, &end2);
++                  if (end2 != sep + 1)
++                    cfg.p2 = (float) CLAMP (d2, 0.0, 1.0);
++                }
++            }
++          else
++            {
++              const char *s = g_str_has_prefix (env, "perceptual:") ? env + 11 : env;
++              char *end1 = NULL;
++              double v1 = g_ascii_strtod (s, &end1);
++              if (end1 != s)
++                {
++                  if (v1 <= 0.0)
++                    {
++                      cfg.mode = 0;
++                    }
++                  else
++                    {
++                      double v2 = v1;
++                      if (*end1 == ',' || *end1 == ':' || *end1 == ' ')
++                        {
++                          char *end2 = NULL;
++                          double parsed = g_ascii_strtod (end1 + 1, &end2);
++                          if (end2 != end1 + 1 && parsed > 0.0)
++                            v2 = parsed;
++                        }
++                      cfg.p1 = (float) CLAMP (v1, 0.5, 2.5);
++                      cfg.p2 = (float) CLAMP (v2, 0.5, 2.5);
++                      cfg.mode = (fabs (cfg.p1 - 1.0f) < 0.005f &&
++                                  fabs (cfg.p2 - 1.0f) < 0.005f) ? 0 : 2;
++                    }
++                }
++            }
++        }
++      g_once_init_leave (&init_once, 1);
++    }
++
++  *out = cfg;
++}
++
++static void
++clearstem_compute_shader_params (const GdkColor  *color,
++                                 graphene_vec4_t *params_out)
++{
++  ClearstemGtkConfig cfg;
++  float rgba[4];
++  double y_lin, luma;
++
++  clearstem_get_gtk_config (&cfg);
++  if (cfg.mode == 0)
++    {
++      graphene_vec4_init (params_out, 0.0f, 1.0f, 0.0f, 0.0f);
++      return;
++    }
++
++  gdk_color_to_float (color, GDK_COLOR_STATE_SRGB, rgba);
++  y_lin = 0.2126 * clearstem_srgb_to_linear (CLAMP (rgba[0], 0.0f, 1.0f))
++        + 0.7152 * clearstem_srgb_to_linear (CLAMP (rgba[1], 0.0f, 1.0f))
++        + 0.0722 * clearstem_srgb_to_linear (CLAMP (rgba[2], 0.0f, 1.0f));
++  luma = clearstem_srgb_from_linear (y_lin);
++
++  if (cfg.mode == 1)
++    {
++      graphene_vec4_init (params_out, 1.0f, (float) luma, cfg.p1, cfg.p2);
++    }
++  else
++    {
++      float gamma = cfg.p1 + (cfg.p2 - cfg.p1) * (float) luma;
++      graphene_vec4_init (params_out, 2.0f, 1.0f / gamma, 0.0f, 0.0f);
++    }
++}
++
+ static void
+ gsk_gpu_node_processor_add_glyph_node (GskGpuRenderPass *self,
+                                        GskRenderNode       *node)
+@@ -2621,6 +2812,7 @@ gsk_gpu_node_processor_add_glyph_node (GskGpuRenderPass *self,
+   const GdkColor *color;
+   GdkColorState *acs;
+   GdkColor color2;
++  graphene_vec4_t clearstem_params;
+ 
+   if (gsk_gpu_render_pass_has_opacity (self) &&
+       gsk_text_node_has_color_glyphs (node))
+@@ -2636,6 +2828,7 @@ gsk_gpu_node_processor_add_glyph_node (GskGpuRenderPass *self,
+   offset = *gsk_text_node_get_offset (node);
+   hint_style = gsk_text_node_get_font_hint_style (node);
+   color = gsk_text_node_get_gdk_color (node);
++  clearstem_compute_shader_params (color, &clearstem_params);
+ 
+   acs = gsk_gpu_color_states_find (self->ccs, color);
+   gdk_color_convert (&color2, acs, color);
+@@ -2680,6 +2873,7 @@ gsk_gpu_node_processor_add_glyph_node (GskGpuRenderPass *self,
+                                            self->frame,
+                                            font,
+                                            glyphs[i].glyph,
++                                           glyphs[i].attr.is_color,
+                                            flags,
+                                            scale,
+                                            &glyph_bounds,
+@@ -2713,7 +2907,8 @@ gsk_gpu_node_processor_add_glyph_node (GskGpuRenderPass *self,
+                                  image,
+                                  GSK_GPU_SAMPLER_DEFAULT,
+                                  &glyph_tex_rect,
+-                                 &color2);
++                                 &color2,
++                                 &clearstem_params);
+         }
+ 
+       offset.x += glyphs[i].geometry.width / pango_scale;
+@@ -3198,7 +3393,8 @@ gsk_gpu_node_processor_add_fill_node (GskGpuRenderPass *self,
+                            mask_image,
+                            GSK_GPU_SAMPLER_DEFAULT,
+                            &mask_rect,
+-                           color);
++                           color,
++                           graphene_vec4_zero ());
+     }
+   else
+     {
+@@ -3251,7 +3447,8 @@ gsk_gpu_node_processor_add_stroke_node (GskGpuRenderPass *self,
+                            mask_image,
+                            GSK_GPU_SAMPLER_DEFAULT,
+                            &mask_rect,
+-                           color);
++                           color,
++                           graphene_vec4_zero ());
+     }
+   else
+     {
+diff --git a/gsk/gpu/shaders/gskgpucolorize.glsl b/gsk/gpu/shaders/gskgpucolorize.glsl
+index 8443ea1..26a8c10 100644
+--- a/gsk/gpu/shaders/gskgpucolorize.glsl
++++ b/gsk/gpu/shaders/gskgpucolorize.glsl
+@@ -4,6 +4,7 @@ textures = 1;
+ graphene_rect_t bounds;
+ graphene_rect_t tex_rect;
+ GdkColor color;
++graphene_vec4_t clearstem_params;
+ 
+ #endif /* GSK_PREAMBLE */
+ 
+@@ -13,6 +14,27 @@ PASS(0) vec2 _pos;
+ PASS_FLAT(1) Rect _bounds;
+ PASS_FLAT(2) vec4 _color;
+ PASS(3) vec2 _tex_coord;
++PASS_FLAT(4) vec4 _cs_a;
++PASS_FLAT(5) vec4 _cs_b;
++
++
++float
++clearstem_to_linear (float gamma, float c)
++{
++  c = clamp (c, 0.0, 1.0);
++  if (gamma <= 0.0)
++    return (c <= 0.04045) ? (c / 12.92) : pow ((c + 0.055) / 1.055, 2.4);
++  return pow (c, gamma);
++}
++
++float
++clearstem_from_linear (float gamma, float y)
++{
++  y = clamp (y, 0.0, 1.0);
++  if (gamma <= 0.0)
++    return (y <= 0.0031308) ? (y * 12.92) : (1.055 * pow (y, 1.0 / 2.4) - 0.055);
++  return pow (y, 1.0 / gamma);
++}
+ 
+ 
+ #ifdef GSK_VERTEX_SHADER
+@@ -21,6 +43,7 @@ void
+ run (out vec2 pos)
+ {
+   Rect b = rect_from_gsk (in_bounds);
++  vec4 p = in_clearstem_params;
+   
+   pos = rect_get_position (b);
+ 
+@@ -28,6 +51,34 @@ run (out vec2 pos)
+   _bounds = b;
+   _color = output_color_from_alt (in_color);
+   _tex_coord = rect_get_coord (rect_from_gsk (in_tex_rect), pos);
++
++  if (p.x > 0.5 && p.x < 1.5)
++    {
++      /* Mode 1: Skia SkMaskGamma linear-light (+ optional contrast).
++       * p = (1.0, src_luma, gamma [0=sRGB], contrast)
++       */
++      float src = clamp (p.y, 0.0, 1.0);
++      float dst = 1.0 - src;
++      float lin_src = clearstem_to_linear (p.z, src);
++      float lin_dst = clearstem_to_linear (p.z, dst);
++      float adj_contrast = p.w * lin_dst;
++      float inv_span = (abs (src - dst) >= (1.0 / 256.0)) ? (1.0 / (src - dst)) : 0.0;
++      _cs_a = vec4 (1.0, adj_contrast, dst, inv_span);
++      _cs_b = vec4 (lin_dst, lin_src - lin_dst, p.z, 0.0);
++    }
++  else if (p.x >= 1.5)
++    {
++      /* Mode 2: Perceptual contrast curve (alpha^(1/gamma)).
++       * p = (2.0, inv_gamma, 0.0, 0.0)
++       */
++      _cs_a = vec4 (2.0, p.y, 0.0, 0.0);
++      _cs_b = vec4 (0.0);
++    }
++  else
++    {
++      _cs_a = vec4 (0.0);
++      _cs_b = vec4 (0.0);
++    }
+ }
+ 
+ #endif
+@@ -40,7 +91,32 @@ void
+ run (out vec4 color,
+      out vec2 position)
+ {
+-  float alpha = texture (GSK_TEXTURE0, _tex_coord).a * rect_coverage (_bounds, _pos);
++  float alpha = texture (GSK_TEXTURE0, _tex_coord).a;
++  if (OUTPUT_COLOR_SPACE == GDK_COLOR_STATE_ID_SRGB &&
++      _cs_a.x > 0.5 &&
++      alpha > 0.0 &&
++      alpha < 1.0)
++    {
++      if (_cs_a.x < 1.5)
++        {
++          float srca = alpha + ((1.0 - alpha) * _cs_a.y * alpha);
++          if (_cs_a.w != 0.0)
++            {
++              float lin_out = clamp (_cs_b.x + _cs_b.y * srca, 0.0, 1.0);
++              float srgb_out = clearstem_from_linear (_cs_b.z, lin_out);
++              alpha = clamp ((srgb_out - _cs_a.z) * _cs_a.w, 0.0, 1.0);
++            }
++          else
++            {
++              alpha = clamp (srca, 0.0, 1.0);
++            }
++        }
++      else
++        {
++          alpha = pow (alpha, _cs_a.y);
++        }
++    }
++  alpha *= rect_coverage (_bounds, _pos);
+   color = output_color_alpha (_color, alpha);
+   position = _pos;
+ }

@@ -1,0 +1,84 @@
+# Maintainer: Jan Alexander Steffens (heftig) <heftig@archlinux.org>
+# Contributor: Jan de Groot <jgc@archlinux.org>
+
+# Tachi's FreeType: Arch's recipe (packaging/packages/freetype2 at 2.15.0-1)
+# without its demos and documentation, plus Clearstem's patch. Same name, so
+# [tachi], above Arch's repositories, supplies it.
+#
+# 0004 is aurora-silicon/clearstem at 3c700d18aac0 with its pull request 16
+# (3efea96b47d8) on top. On a scaled screen, which every MacBook has, Qt hands
+# FreeType the unscaled size, so without that fix KDE's text comes out too
+# heavy. Nothing changes until the settings in Tachi's clearstem package are
+# there.
+pkgname=freetype2
+pkgver=2.15.0
+pkgrel=1.1
+pkgdesc="Font rasterization library, with Clearstem's stem darkening"
+url="https://www.freetype.org/"
+arch=(aarch64)
+license=('FTL OR GPL-2.0-or-later')
+depends=(
+  brotli
+  bzip2
+  glibc
+  libpng
+  zlib
+)
+makedepends=(
+  harfbuzz
+  meson
+)
+optdepends=(
+  'harfbuzz: Improved autohinting'
+)
+provides=(
+  libfreetype.so
+)
+backup=(etc/profile.d/freetype2.sh)
+source=(
+  "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-$pkgver.tar.xz"
+  freetype2.sh
+  0001-Enable-table-validation-modules.patch
+  0002-Enable-subpixel-rendering.patch
+  0003-Enable-long-PCF-family-names.patch
+  0004-clearstem-stem-darkening-and-gamma.patch
+)
+sha256sums=('93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5'
+            '26474284e7bd08191fea23b97eb1f638dd91b1e15f1f06fbf46799ddfeebf4ff'
+            '5d8dc169e7f32391497ca29e253548bbe87999e1cebddcef3e87c4be63e8f82a'
+            'debdf00902ff6beb83be6f88952f5acd92e2c800896b9e8b617de4800dbf4909'
+            '8d25c4d40d08eea74ed796224b8a89a4be913c1868b2a169ab46a3d8875c14ff'
+            'd2d377ab0ed29d29478072dd99876764d78e6a42508eb1e46043d22a7a5b99d9')
+
+prepare() {
+  cd "freetype-$pkgver"
+
+  patch -Np1 -i ../0001-Enable-table-validation-modules.patch
+  patch -Np1 -i ../0002-Enable-subpixel-rendering.patch
+  patch -Np1 -i ../0003-Enable-long-PCF-family-names.patch
+  patch -Np1 -i ../0004-clearstem-stem-darkening-and-gamma.patch
+}
+
+build() {
+  local meson_options=(
+    -D default_library=shared
+    -D error_strings=true
+    -D harfbuzz=dynamic
+    -D hvf=disabled
+  )
+
+  arch-meson "freetype-$pkgver" build "${meson_options[@]}"
+  meson compile -C build
+}
+
+check() {
+  meson test -C build --print-errorlogs
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+
+  install -Dm644 freetype2.sh -t "$pkgdir/etc/profile.d"
+  install -Dm644 "freetype-$pkgver/docs/FTL.TXT" \
+    -t "$pkgdir/usr/share/licenses/$pkgname"
+}

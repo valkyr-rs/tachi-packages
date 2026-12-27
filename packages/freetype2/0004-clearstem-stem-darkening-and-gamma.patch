@@ -1,0 +1,904 @@
+diff --git i/include/freetype/internal/ftobjs.h w/include/freetype/internal/ftobjs.h
+index f97262f..3bb82ed 100644
+--- i/include/freetype/internal/ftobjs.h
++++ w/include/freetype/internal/ftobjs.h
+@@ -391,6 +391,15 @@ FT_BEGIN_HEADER
+   } FT_Face_InternalRec;
+ 
+ 
++  /* How much the transform of `FT_Set_Transform' enlarges glyphs along and  */
++  /* across the baseline.  Qt passes display scaling that way and sets the   */
++  /* unscaled size, so stem darkening has to use the product of both.        */
++  FT_BASE( void )
++  FT_Face_Transform_Scale( FT_Face    face,
++                           FT_Fixed*  ascale_x,
++                           FT_Fixed*  ascale_y );
++
++
+   /**************************************************************************
+    *
+    * @struct:
+diff --git i/src/base/ftobjs.c w/src/base/ftobjs.c
+index acefdf4..3017625 100644
+--- i/src/base/ftobjs.c
++++ w/src/base/ftobjs.c
+@@ -18,6 +18,7 @@
+ 
+ #include <freetype/ftlist.h>
+ #include <freetype/ftoutln.h>
++#include <freetype/fttrigon.h>
+ #include <freetype/ftfntfmt.h>
+ #include <freetype/otsvg.h>
+ 
+@@ -826,6 +827,40 @@
+   }
+ 
+ 
++  FT_BASE_DEF( void )
++  FT_Face_Transform_Scale( FT_Face    face,
++                           FT_Fixed*  ascale_x,
++                           FT_Fixed*  ascale_y )
++  {
++    FT_Matrix*  m = &face->internal->transform_matrix;
++
++
++    *ascale_x = 0x10000L;
++    *ascale_y = 0x10000L;
++
++    if ( face->internal->transform_flags & 1 )
++    {
++      FT_Vector  baseline;
++      FT_Fixed   x, y;
++
++
++      baseline.x = m->xx;
++      baseline.y = m->yx;
++
++      /* the determinant, so that slanting does not count */
++      x = FT_Vector_Length( &baseline );
++      y = x ? FT_ABS( FT_MulDiv( m->xx, m->yy, x ) -
++                      FT_MulDiv( m->xy, m->yx, x ) ) : 0;
++
++      if ( x && y )
++      {
++        *ascale_x = x;
++        *ascale_y = y;
++      }
++    }
++  }
++
++
+   /* documentation is in freetype.h */
+ 
+   FT_EXPORT_DEF( void )
+@@ -955,6 +990,10 @@
+     if ( load_flags & FT_LOAD_BITMAP_METRICS_ONLY )
+       load_flags &= ~FT_LOAD_RENDER;
+ 
++    /* for stem darkening in the CFF engine; set again below, since */
++    /* the auto-hinter loads glyphs into the same slot              */
++    slot->internal->load_flags = load_flags;
++
+     /*
+      * Determine whether we need to auto-hint or not.
+      * The general rules are:
+diff --git i/src/psaux/psft.c w/src/psaux/psft.c
+index fd0abe1..5a42b67 100644
+--- i/src/psaux/psft.c
++++ w/src/psaux/psft.c
+@@ -497,10 +497,15 @@
+ #endif
+ 
+ 
+-  /* get `y_ppem' from `CFF_Size' */
++  /* get `y_ppem' from `CFF_Size', as enlarged by the face's transform */
+   FT_LOCAL_DEF( CF2_Fixed )
+   cf2_getPpemY( PS_Decoder*  decoder )
+   {
++    FT_GlyphSlot  slot;
++    FT_Fixed      scale_x = 0x10000L;
++    FT_Fixed      scale_y = 0x10000L;
++
++
+     FT_ASSERT( decoder                     &&
+                decoder->builder.face       &&
+                decoder->builder.face->size );
+@@ -514,8 +519,14 @@
+      * darkening, which is disabled for getting the unscaled outline.
+      *
+      */
++    slot = decoder->builder.face->glyph;
++    if ( !( slot && slot->internal->load_flags & FT_LOAD_IGNORE_TRANSFORM ) )
++      FT_Face_Transform_Scale( decoder->builder.face, &scale_x, &scale_y );
++
+     return cf2_intToFixed(
+-             decoder->builder.face->size->metrics.y_ppem );
++             FT_MIN( FT_MulFix( decoder->builder.face->size->metrics.y_ppem,
++                                scale_y ),
++                     10000 ) );
+   }
+ 
+ 
+diff --git i/src/smooth/ftsmooth.c w/src/smooth/ftsmooth.c
+index f5a3de6..d411378 100644
+--- i/src/smooth/ftsmooth.c
++++ w/src/smooth/ftsmooth.c
+@@ -25,6 +25,215 @@
+ #include "ftsmerrs.h"
+ 
+ 
++  /* Opt-in grayscale alpha contrast LUT for FT_PIXEL_MODE_GRAY.
++   * Default is 1.0 (completely disabled / identity no-op) because coverage
++   * correction belongs at the compositing layer (Cairo / GTK4 / Skia).
++   * Retained as a safe, overflow-checked opt-in via CLEARSTEM_FT_GAMMA
++   * (fallback FREETYPE_MACOS_GAMMA) for legacy toolkits without compositor
++   * gamma support. Pure-C ln/exp avoids linking libm.
++   */
++  static double
++  ft_clearstem_ln( double  x )
++  {
++    int     k = 0;
++    double  u, u2, term, sum;
++    int     n;
++
++
++    while ( x < 0.5 )
++    {
++      x *= 2.0;
++      k--;
++    }
++    while ( x > 1.0 )
++    {
++      x *= 0.5;
++      k++;
++    }
++
++    u    = ( x - 1.0 ) / ( x + 1.0 );
++    u2   = u * u;
++    term = u;
++    sum  = 0.0;
++    for ( n = 1; n <= 21; n += 2 )
++    {
++      sum  += term / (double)n;
++      term *= u2;
++    }
++
++    return 2.0 * sum + (double)k * 0.69314718055994530942;
++  }
++
++
++  static double
++  ft_clearstem_exp( double  y )
++  {
++    int     n   = 0;
++    double  ln2 = 0.69314718055994530942;
++    double  r, term, sum, scale;
++    int     i;
++
++
++    while ( y < -0.5 * ln2 )
++    {
++      y += ln2;
++      n--;
++    }
++    while ( y > 0.5 * ln2 )
++    {
++      y -= ln2;
++      n++;
++    }
++
++    r    = y;
++    term = 1.0;
++    sum  = 1.0;
++    for ( i = 1; i <= 14; i++ )
++    {
++      term *= r / (double)i;
++      sum  += term;
++    }
++
++    scale = 1.0;
++    while ( n < 0 )
++    {
++      scale *= 0.5;
++      n++;
++    }
++    while ( n > 0 )
++    {
++      scale *= 2.0;
++      n--;
++    }
++
++    return sum * scale;
++  }
++
++
++  static unsigned char  ft_clearstem_gamma_lut[256];
++  static volatile int   ft_clearstem_gamma_state = 0; /* 0=uninit, 1=off, 2=on, 3=init */
++
++
++  static int
++  ft_clearstem_gamma_init( void )
++  {
++    int  state = __atomic_load_n( &ft_clearstem_gamma_state, __ATOMIC_ACQUIRE );
++
++
++    if ( state == 1 || state == 2 )
++      return state;
++
++    {
++      int  expected = 0;
++
++
++      if ( !__atomic_compare_exchange_n( &ft_clearstem_gamma_state,
++                                         &expected, 3,
++                                         0, __ATOMIC_ACQ_REL,
++                                         __ATOMIC_ACQUIRE ) )
++      {
++        while ( ( state = __atomic_load_n( &ft_clearstem_gamma_state,
++                                           __ATOMIC_ACQUIRE ) ) == 3 )
++          ;
++        return state;
++      }
++    }
++
++    {
++      double       gamma = 1.0;
++      const char*  env   = ft_getenv( "CLEARSTEM_FT_GAMMA" );
++
++
++      if ( !env || !*env )
++        env = ft_getenv( "FREETYPE_MACOS_GAMMA" );
++
++      if ( env && *env )
++      {
++        const char*  p     = env;
++        int          whole = 0;
++        int          wdig  = 0;
++        int          frac  = 0;
++        int          fdiv  = 1;
++        int          in_f  = 0;
++
++
++        while ( *p == ' ' || *p == '\t' )
++          p++;
++
++        if ( *p == '+' )
++          p++;
++
++        if ( ( *p >= '0' && *p <= '9' ) || *p == '.' )
++        {
++          while ( *p )
++          {
++            if ( *p >= '0' && *p <= '9' )
++            {
++              if ( !in_f )
++              {
++                if ( wdig < 2 )
++                {
++                  whole = whole * 10 + ( *p - '0' );
++                  wdig++;
++                }
++                else
++                  whole = 99; /* saturate safely without signed overflow */
++              }
++              else if ( fdiv < 1000 )
++              {
++                frac  = frac * 10 + ( *p - '0' );
++                fdiv *= 10;
++              }
++            }
++            else if ( *p == '.' && !in_f )
++              in_f = 1;
++            else
++              break;
++            p++;
++          }
++
++          gamma = (double)whole + (double)frac / (double)fdiv;
++          if ( gamma < 0.5 )
++            gamma = 0.5;
++          if ( gamma > 2.5 )
++            gamma = 2.5;
++        }
++      }
++
++      if ( gamma >= 0.99 && gamma <= 1.01 )
++      {
++        state = 1;
++      }
++      else
++      {
++        double  inv_gamma = 1.0 / gamma;
++        int     i;
++
++
++        ft_clearstem_gamma_lut[0]   = 0;
++        ft_clearstem_gamma_lut[255] = 255;
++        for ( i = 1; i < 255; i++ )
++        {
++          double  norm = (double)i / 255.0;
++          double  val  = ft_clearstem_exp( inv_gamma * ft_clearstem_ln( norm ) );
++          int     out  = (int)( val * 255.0 + 0.5 );
++
++
++          if ( out < 1 )
++            out = 1;
++          if ( out > 255 )
++            out = 255;
++          ft_clearstem_gamma_lut[i] = (unsigned char)out;
++        }
++        state = 2;
++      }
++    }
++
++    __atomic_store_n( &ft_clearstem_gamma_state, state, __ATOMIC_RELEASE );
++    return state;
++  }
++
++
+   /* sets render-specific mode */
+   static FT_Error
+   ft_smooth_set_mode( FT_Renderer  render,
+@@ -638,6 +847,28 @@
+ 
+         error = render->raster_render( render->raster, &params );
+       }
++
++      if ( !error &&
++           bitmap->pixel_mode == FT_PIXEL_MODE_GRAY &&
++           bitmap->buffer &&
++           bitmap->rows > 0 &&
++           bitmap->width > 0 &&
++           ft_clearstem_gamma_init() == 2 )
++      {
++        FT_ULong  stride = (FT_ULong)( bitmap->pitch < 0 ? -bitmap->pitch
++                                                         :  bitmap->pitch );
++        FT_UInt   y, x;
++
++
++        for ( y = 0; y < bitmap->rows; y++ )
++        {
++          unsigned char*  row = bitmap->buffer + (FT_ULong)y * stride;
++
++
++          for ( x = 0; x < bitmap->width; x++ )
++            row[x] = ft_clearstem_gamma_lut[row[x]];
++        }
++      }
+     }
+     else
+     {
+diff --git i/src/truetype/ttdriver.c w/src/truetype/ttdriver.c
+index b9530b5..0a23ec3 100644
+--- i/src/truetype/ttdriver.c
++++ w/src/truetype/ttdriver.c
+@@ -120,6 +120,105 @@
+ 
+       return error;
+     }
++    else if ( !ft_strcmp( property_name, "no-stem-darkening" ) )
++    {
++#ifdef FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES
++      if ( value_is_string )
++      {
++        const char*  s = (const char*)value;
++        char*        ep;
++        long         nsd = ft_strtol( s, &ep, 10 );
++
++
++        if ( s == ep || !( *ep == '\0' || *ep == ' ' ) )
++          return FT_THROW( Invalid_Argument );
++
++        driver->no_stem_darkening = FT_BOOL( nsd != 0 );
++      }
++      else
++#endif
++      {
++        FT_Bool*  no_stem_darkening = (FT_Bool*)value;
++
++
++        driver->no_stem_darkening = *no_stem_darkening;
++      }
++
++      driver->no_stem_darkening_set = TRUE;
++      return error;
++    }
++    else if ( !ft_strcmp( property_name, "darkening-parameters" ) )
++    {
++      FT_Int*  darken_params;
++      FT_Int   x1, y1, x2, y2, x3, y3, x4, y4;
++
++#ifdef FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES
++      FT_Int   dp[8];
++
++
++      if ( value_is_string )
++      {
++        const char*  s = (const char*)value;
++        char*        ep;
++        int          i;
++
++
++        /* eight comma-separated numbers */
++        for ( i = 0; i < 7; i++ )
++        {
++          long  v = ft_strtol( s, &ep, 10 );
++
++
++          if ( *ep != ',' || s == ep || v < 0 || v > 100000L )
++            return FT_THROW( Invalid_Argument );
++
++          dp[i] = (FT_Int)v;
++          s     = ep + 1;
++        }
++
++        {
++          long  v = ft_strtol( s, &ep, 10 );
++
++
++          if ( !( *ep == '\0' || *ep == ' ' ) || s == ep ||
++               v < 0 || v > 100000L )
++            return FT_THROW( Invalid_Argument );
++
++          dp[7] = (FT_Int)v;
++        }
++
++        darken_params = dp;
++      }
++      else
++#endif
++        darken_params = (FT_Int*)value;
++
++      x1 = darken_params[0];
++      y1 = darken_params[1];
++      x2 = darken_params[2];
++      y2 = darken_params[3];
++      x3 = darken_params[4];
++      y3 = darken_params[5];
++      x4 = darken_params[6];
++      y4 = darken_params[7];
++
++      if ( x1 < 0   || x2 < 0   || x3 < 0   || x4 < 0   ||
++           y1 < 0   || y2 < 0   || y3 < 0   || y4 < 0   ||
++           x1 > x2  || x2 > x3  || x3 > x4              ||
++           y1 > 500 || y2 > 500 || y3 > 500 || y4 > 500 )
++        return FT_THROW( Invalid_Argument );
++
++      driver->darken_params[0] = x1;
++      driver->darken_params[1] = y1;
++      driver->darken_params[2] = x2;
++      driver->darken_params[3] = y2;
++      driver->darken_params[4] = x3;
++      driver->darken_params[5] = y3;
++      driver->darken_params[6] = x4;
++      driver->darken_params[7] = y4;
++
++      return error;
++    }
+ 
+     FT_TRACE2(( "tt_property_set: missing property `%s'\n",
+                 property_name ));
+@@ -147,6 +246,32 @@
+ 
+       return error;
+     }
++    else if ( !ft_strcmp( property_name, "no-stem-darkening" ) )
++    {
++      FT_Bool*  val = (FT_Bool*)value;
++
++
++      *val = driver->no_stem_darkening;
++
++      return error;
++    }
++    else if ( !ft_strcmp( property_name, "darkening-parameters" ) )
++    {
++      FT_Int*  darken_params = driver->darken_params;
++      FT_Int*  val           = (FT_Int*)value;
++
++
++      val[0] = darken_params[0];
++      val[1] = darken_params[1];
++      val[2] = darken_params[2];
++      val[3] = darken_params[3];
++      val[4] = darken_params[4];
++      val[5] = darken_params[5];
++      val[6] = darken_params[6];
++      val[7] = darken_params[7];
++
++      return error;
++    }
+ 
+     FT_TRACE2(( "tt_property_get: missing property `%s'\n",
+                 property_name ));
+diff --git i/src/truetype/ttgload.c w/src/truetype/ttgload.c
+index f665361..1530348 100644
+--- i/src/truetype/ttgload.c
++++ w/src/truetype/ttgload.c
+@@ -2402,6 +2402,323 @@
+    * @Return:
+    *   FreeType error code.  0 means success.
+    */
++  /*
++   * Clearstem: font-aware, size-adaptive stem darkening for TrueType outlines.
++   *
++   * Controlled natively through FreeType's driver properties API:
++   *   - `truetype:no-stem-darkening` (FT_Property_Set / FREETYPE_PROPERTIES)
++   *   - `truetype:darkening-parameters` (8-int piecewise-linear curve)
++   *   - per-face `FT_PARAM_TAG_STEM_DARKENING` (`FT_Face_Properties`)
++   *
++   * Optional legacy scale multiplier via `CLEARSTEM_DARKEN` (fallback
++   * `FREETYPE_MACOS_DARKEN`, clamped to [0.0, 2.5]). When neither driver
++   * properties nor env vars are set, TrueType stem darkening defaults to OFF
++   * to preserve exact upstream FreeType behavior.
++   */
++  static FT_Int
++  tt_get_env_darken_scale_100( FT_Bool*  is_set )
++  {
++    /* Encoded as (scale_100 + 1) when set, 0 when unset, -1 when uninit. */
++    static volatile int  cached = -1;
++    int                  val    = __atomic_load_n( &cached, __ATOMIC_ACQUIRE );
++
++
++    if ( val < 0 )
++    {
++      const char*  env = ft_getenv( "CLEARSTEM_DARKEN" );
++
++
++      if ( !env || !*env )
++        env = ft_getenv( "FREETYPE_MACOS_DARKEN" );
++
++      if ( !env || !*env )
++      {
++        val = 0; /* unset */
++      }
++      else
++      {
++        const char*  p      = env;
++        int          whole  = 0;
++        int          wdig   = 0;
++        int          frac   = 0;
++        int          fdiv   = 1;
++        int          in_f   = 0;
++        int          scale;
++
++
++        while ( *p == ' ' || *p == '\t' )
++          p++;
++
++        if ( *p == '-' )
++        {
++          scale = 0;
++        }
++        else
++        {
++          if ( *p == '+' )
++            p++;
++
++          while ( *p )
++          {
++            if ( *p >= '0' && *p <= '9' )
++            {
++              if ( !in_f )
++              {
++                if ( wdig < 3 )
++                {
++                  whole = whole * 10 + ( *p - '0' );
++                  wdig++;
++                }
++                else
++                  whole = 999; /* saturate safely without signed overflow */
++              }
++              else if ( fdiv < 100 )
++              {
++                frac  = frac * 10 + ( *p - '0' );
++                fdiv *= 10;
++              }
++            }
++            else if ( *p == '.' && !in_f )
++              in_f = 1;
++            else
++              break;
++            p++;
++          }
++
++          scale = whole * 100 + ( frac * 100 ) / fdiv;
++          if ( scale < 0 )
++            scale = 0;
++          if ( scale > 250 )
++            scale = 250;
++        }
++
++        val = scale + 1;
++      }
++
++      __atomic_store_n( &cached, val, __ATOMIC_RELEASE );
++    }
++
++    if ( val == 0 )
++    {
++      if ( is_set )
++        *is_set = FALSE;
++      return 100;
++    }
++
++    if ( is_set )
++      *is_set = TRUE;
++    return val - 1;
++  }
++
++
++  /* Estimate standard stem width in 1/1000 em from variable-font `wght` axis
++   * or OS/2 `usWeightClass` (falls back to 75/1000 em matching cf2/autofit).
++   */
++  static FT_Int
++  tt_estimate_stem_width_per_1000( TT_Face  face )
++  {
++    FT_Int  weight = 400;
++
++
++    if ( face->os2.version != 0xFFFFU &&
++         face->os2.usWeightClass >= 100 &&
++         face->os2.usWeightClass <= 1000 )
++      weight = (FT_Int)face->os2.usWeightClass;
++
++#ifdef TT_CONFIG_OPTION_GX_VAR_SUPPORT
++    if ( face->blend && face->blend->mmvar && face->blend->coords )
++    {
++      FT_UInt  axis;
++
++
++      for ( axis = 0; axis < face->blend->num_axis; axis++ )
++      {
++        if ( face->blend->mmvar->axis[axis].tag ==
++               FT_MAKE_TAG( 'w', 'g', 'h', 't' ) )
++        {
++          FT_Long  w = face->blend->coords[axis] >> 16;
++
++
++          if ( w >= 100 && w <= 1000 )
++            weight = (FT_Int)w;
++          break;
++        }
++      }
++    }
++#endif
++
++    if ( weight < 100 )
++      weight = 100;
++    if ( weight > 900 )
++      weight = 900;
++
++    /* Thin(100)->48, Regular(400)->75, Bold(700)->101, Black(900)->118 */
++    return 40 + ( weight * 35 ) / 400;
++  }
++
++
++  /* Compute stem darkening amount in 26.6 pixels using the same piecewise-
++   * linear `darken_params` curve as FreeType's CFF and autofitter drivers.
++   */
++  static FT_Pos
++  tt_compute_darkening_26_6( TT_Driver  driver,
++                             TT_Face    face,
++                             FT_UShort  size_ppem,
++                             FT_Fixed   transform_scale,
++                             FT_Int     n_contours,
++                             FT_Int     scale_100 )
++  {
++    FT_Int   x1, y1, x2, y2, x3, y3, x4, y4;
++    FT_Int   stem_per_1000;
++    FT_Long  scaled_stem;
++    FT_Long  y_mpx;
++    FT_Pos   amount;
++    FT_Long  ppem = FT_MulFix( size_ppem, transform_scale );
++
++
++    if ( ppem < 4 || scale_100 <= 0 )
++      return 0;
++
++    x1 = driver->darken_params[0];
++    y1 = driver->darken_params[1];
++    x2 = driver->darken_params[2];
++    y2 = driver->darken_params[3];
++    x3 = driver->darken_params[4];
++    y3 = driver->darken_params[5];
++    x4 = driver->darken_params[6];
++    y4 = driver->darken_params[7];
++
++    stem_per_1000 = tt_estimate_stem_width_per_1000( face );
++    if ( ppem >= 10000 )
++      scaled_stem = (FT_Long)x4;
++    else
++      scaled_stem = (FT_Long)stem_per_1000 * (FT_Long)ppem;
++
++    if ( scaled_stem < (FT_Long)x1 )
++      y_mpx = (FT_Long)y1;
++    else if ( scaled_stem < (FT_Long)x2 )
++      y_mpx = ( x2 > x1 )
++              ? (FT_Long)y1 +
++                ( ( scaled_stem - (FT_Long)x1 ) * (FT_Long)( y2 - y1 ) ) /
++                (FT_Long)( x2 - x1 )
++              : (FT_Long)y2;
++    else if ( scaled_stem < (FT_Long)x3 )
++      y_mpx = ( x3 > x2 )
++              ? (FT_Long)y2 +
++                ( ( scaled_stem - (FT_Long)x2 ) * (FT_Long)( y3 - y2 ) ) /
++                (FT_Long)( x3 - x2 )
++              : (FT_Long)y3;
++    else if ( scaled_stem < (FT_Long)x4 )
++      y_mpx = ( x4 > x3 )
++              ? (FT_Long)y3 +
++                ( ( scaled_stem - (FT_Long)x3 ) * (FT_Long)( y4 - y3 ) ) /
++                (FT_Long)( x4 - x3 )
++              : (FT_Long)y4;
++    else
++      y_mpx = (FT_Long)y4;
++
++    if ( y_mpx <= 0 )
++      return 0;
++
++    /* Attenuate on dense multi-contour outlines (e.g. complex CJK/Indic) so
++     * tight interior counters do not fill in at small UI sizes.
++     */
++    if ( n_contours > 6 )
++      y_mpx = ( y_mpx * 6 ) / n_contours;
++
++    /* Convert 1/1000 px -> 26.6 fixed-point pixels, then apply scale_100. */
++    amount = (FT_Pos)( ( y_mpx * 64 + 500 ) / 1000 );
++    amount = ( amount * scale_100 + 50 ) / 100;
++    if ( amount > 64 )
++      amount = 64;
++
++    /* the transform enlarges it again */
++    return FT_DivFix( amount, transform_scale );
++  }
++
++
++  static void
++  tt_apply_stem_darkening( TT_Loader  loader,
++                           FT_Int32   load_flags )
++  {
++    TT_Face       face   = loader->face;
++    TT_Size       size   = loader->size;
++    TT_GlyphSlot  glyph  = loader->glyph;
++    TT_Driver     driver = (TT_Driver)FT_FACE_DRIVER( face );
++    FT_Bool       env_set;
++    FT_Int        scale_100;
++    FT_Bool       enabled;
++    FT_Pos        sx, sy;
++    FT_Fixed      scale_x = 0x10000L;
++    FT_Fixed      scale_y = 0x10000L;
++    FT_Error      emb_err;
++
++
++    if ( glyph->format != FT_GLYPH_FORMAT_OUTLINE                 ||
++         glyph->outline.n_points <= 0                             ||
++         ( load_flags & ( FT_LOAD_NO_SCALE | FT_LOAD_MONOCHROME |
++                          FT_LOAD_COLOR ) )                       ||
++         FT_LOAD_TARGET_MODE( load_flags ) == FT_RENDER_MODE_MONO ||
++         FT_HAS_COLOR( &face->root )                              ||
++         FT_Outline_Check( &glyph->outline ) != FT_Err_Ok )
++      return;
++
++    /* Precedence: per-face FT_Face_Properties > driver FT_Property_Set /
++     * FREETYPE_PROPERTIES > legacy CLEARSTEM_DARKEN env > OFF (upstream).
++     * When face or driver properties explicitly configure darkening, the
++     * legacy CLEARSTEM_DARKEN env variable is not consulted.
++     */
++    if ( face->root.internal->no_stem_darkening > 0 )
++      return;
++    else if ( face->root.internal->no_stem_darkening == 0 )
++    {
++      enabled   = TRUE;
++      scale_100 = 100;
++    }
++    else if ( driver->no_stem_darkening_set )
++    {
++      enabled   = FT_BOOL( !driver->no_stem_darkening );
++      scale_100 = 100;
++    }
++    else
++    {
++      scale_100 = tt_get_env_darken_scale_100( &env_set );
++      enabled   = FT_BOOL( env_set && scale_100 > 0 );
++    }
++
++    if ( !enabled || scale_100 <= 0 )
++      return;
++
++    if ( FT_Outline_Get_Orientation( &glyph->outline ) == FT_ORIENTATION_NONE )
++      return;
++
++    if ( !( load_flags & FT_LOAD_IGNORE_TRANSFORM ) )
++      FT_Face_Transform_Scale( &face->root, &scale_x, &scale_y );
++
++    sx = tt_compute_darkening_26_6( driver,
++                                    face,
++                                    size->metrics->x_ppem,
++                                    scale_x,
++                                    glyph->outline.n_contours,
++                                    scale_100 );
++    sy = tt_compute_darkening_26_6( driver,
++                                    face,
++                                    size->metrics->y_ppem,
++                                    scale_y,
++                                    glyph->outline.n_contours,
++                                    scale_100 );
++    sy = ( sy * 2 + 1 ) / 3;
++
++    if ( sx > 0 || sy > 0 )
++    {
++      emb_err = FT_Outline_EmboldenXY( &glyph->outline, sx, sy );
++      if ( emb_err )
++        FT_TRACE2(( "tt_apply_stem_darkening: FT_Outline_EmboldenXY failed"
++                    " (error 0x%x)\n", emb_err ));
++    }
++  }
++
++
+   FT_LOCAL_DEF( FT_Error )
+   TT_Load_Glyph( TT_Size       size,
+                  TT_GlyphSlot  glyph,
+@@ -2719,6 +3036,7 @@
+ 
+ #endif /* TT_USE_BYTECODE_INTERPRETER */
+ 
++      tt_apply_stem_darkening( &loader, load_flags );
+       error = compute_glyph_metrics( &loader, glyph_index );
+     }
+ 
+diff --git i/src/truetype/ttobjs.c w/src/truetype/ttobjs.c
+index 8c76e23..6cd05b1 100644
+--- i/src/truetype/ttobjs.c
++++ w/src/truetype/ttobjs.c
+@@ -1378,21 +1378,29 @@
+   FT_LOCAL_DEF( FT_Error )
+   tt_driver_init( FT_Module  ttdriver )     /* TT_Driver */
+   {
++    TT_Driver  driver = (TT_Driver)ttdriver;
+ 
+-#ifdef TT_USE_BYTECODE_INTERPRETER
+ 
+-    TT_Driver  driver = (TT_Driver)ttdriver;
++#ifdef TT_USE_BYTECODE_INTERPRETER
+ 
+     driver->interpreter_version = TT_INTERPRETER_VERSION_35;
+ #ifdef TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL
+     driver->interpreter_version = TT_INTERPRETER_VERSION_40;
+ #endif
+ 
+-#else /* !TT_USE_BYTECODE_INTERPRETER */
+-
+-    FT_UNUSED( ttdriver );
++#endif /* TT_USE_BYTECODE_INTERPRETER */
+ 
+-#endif /* !TT_USE_BYTECODE_INTERPRETER */
++    driver->no_stem_darkening     = TRUE;
++    driver->no_stem_darkening_set = FALSE;
++
++    driver->darken_params[0] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_X1;
++    driver->darken_params[1] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_Y1;
++    driver->darken_params[2] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_X2;
++    driver->darken_params[3] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_Y2;
++    driver->darken_params[4] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_X3;
++    driver->darken_params[5] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_Y3;
++    driver->darken_params[6] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_X4;
++    driver->darken_params[7] = CFF_CONFIG_OPTION_DARKENING_PARAMETER_Y4;
+ 
+     return FT_Err_Ok;
+   }
+diff --git i/src/truetype/ttobjs.h w/src/truetype/ttobjs.h
+index 01e581e..b829f94 100644
+--- i/src/truetype/ttobjs.h
++++ w/src/truetype/ttobjs.h
+@@ -248,6 +248,10 @@ FT_BEGIN_HEADER
+ 
+     FT_UInt  interpreter_version;
+ 
++    FT_Bool  no_stem_darkening;
++    FT_Bool  no_stem_darkening_set;
++    FT_Int   darken_params[8];
++
+   } TT_DriverRec;
+ 
+ 
