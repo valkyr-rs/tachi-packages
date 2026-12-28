@@ -8,8 +8,8 @@
 # Source/build validation is separate from device installation qualification.
 
 _auroraver=7.4.0
-_aurorarel=22
-pkgrel=1.3
+_aurorarel=26
+pkgrel=1.2
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
@@ -88,6 +88,8 @@ source=(validate-config.py "linux-${_commit}.tar.gz::https://codeload.github.com
         "0030-aurora24-release-fixes.patch"
         "0031-linux75-fixes.patch"
         "0032-tachi-m4-max-fixes.patch"
+        "0033-aurora25-release-fixes.patch"
+        "0034-aurora26-release-fixes.patch"
         "tachi_clut224.ppm"
         "tachi.config")
 sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
@@ -114,8 +116,10 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             'e0a3823b307428f9fce5f2fc01c2ffb729a835784c8a5672d0cb70c97005c844'
             'f10018b0985b4000444b3d0241ade7688536483b86574c12b66fcbcfa86300b2'
             '3ef923a567005e6efeb690aeba31f025ac1f6f6e88de67ea47e1b31cb662c0dd'
+            '3771be7979711ff71a82288e3e9c0ad0618c91297b05ae77f07d59898c7b7af5'
+            '1e8dc63355e17ae4f975d107d696868f11f8b05b9d8ab9b7338c866cd7c23834'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
-            '42c848d8736262fef518d991569012f1198a6fb835dd3e2b69d569bc4b88c2ff')
+            '3b8eb57658b49e89e0976681329f413ddf07b0ffa3e94d74ed41aacefd5914fb')
 
 
 # Kbuild takes ARCH literally and knows arm64, not aarch64.
