@@ -3,11 +3,11 @@
 # Maintainer: Aurora Silicon <ryan@aurorasilicon.org>
 pkgname=aurora-stub-tools
 pkgver=0.1.0
-pkgrel=3.202612270749
+pkgrel=3.202612271740
 _commit=4974f85d6d45354e1596cad9c46cc697ab90d1cf
 _sha256=4b946e6a4ad334b11c399fbc03c8a77f26462e15f0af0dfc97a3f50d64acec61
-_installer_commit=70d6a0801fcb763a92a191cf7e7c3cc7543502a0
-_installer_sha256=cfd994cfe519376772c92e36545aa66b57369bb06f4aa13c6b51ff6b2fc783dc
+_installer_commit=3c735040a5373a6359b6f53566b6ff74775a6700
+_installer_sha256=2219efdb5ebf4c4b812fe9fa538773daa91e9101e5618186316d54a5ab2df89d
 pkgdesc='Aurora Silicon APFS and boot-stub upgrade tools'
 arch=('aarch64')
 url='https://github.com/aurora-silicon/apfs'
