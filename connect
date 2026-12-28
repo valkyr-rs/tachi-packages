@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tachi: connect an installed Tachi to Tachi's online package store, then
-# update it to the current Tachi. Run on the Mac, in Konsole:
+# update it to the current Tachi. Run on the Mac, in a terminal:
 #
 #   curl -fsSL https://raw.githubusercontent.com/valkyr-rs/tachi-packages/main/connect | sudo sh
 #
@@ -10,6 +10,9 @@
 #    versions win (a copy of the old file is kept as pacman.conf.before-tachi);
 # 3. updates everything and installs the full Tachi desktop.
 # Running it again is safe: steps already done are skipped.
+#
+# Kept in Tachi-Linux (scripts/connect); the copy people run is the file
+# "connect" in valkyr-rs/tachi-packages. Put changes in both.
 set -eu
 
 store=https://github.com/valkyr-rs/tachi-packages/releases/download/aarch64
@@ -40,10 +43,13 @@ pacman-key --populate tachi
 
 say "2 of 3: Tachi's package store"
 if grep -q '^\[tachi\]' "$conf"; then
+  # An earlier version of this script let pacman take a package list without
+  # Tachi's signature. The list is always signed: ask for it.
+  sed -i '/^\[tachi\]/,/^\[/s/^SigLevel = Required DatabaseOptional$/SigLevel = Required DatabaseRequired/' "$conf"
   echo "Already added."
 else
   cp "$conf" "$conf.before-tachi"
-  section='[tachi]\nSigLevel = Required DatabaseOptional\nServer = https:\/\/github.com\/valkyr-rs\/tachi-packages\/releases\/download\/$arch\n\n'
+  section='[tachi]\nSigLevel = Required DatabaseRequired\nServer = https:\/\/github.com\/valkyr-rs\/tachi-packages\/releases\/download\/$arch\n\n'
   if grep -q '^\[aurora' "$conf"; then
     sed -i "0,/^\[aurora/s//$section&/" "$conf"
   else
