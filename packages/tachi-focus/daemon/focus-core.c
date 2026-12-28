@@ -404,6 +404,24 @@ int focus_slow_core_share(void) {
     return share < 1 ? 1 : share;
 }
 
+bool focus_on_battery(void) {
+    char pattern[256], text[64];
+    snprintf(pattern, sizeof pattern, "%s/class/power_supply/*/type", focus_sys_root);
+    glob_t g;
+    if (glob(pattern, 0, NULL, &g) != 0) return false;
+    bool input = false, online = false;
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        const char *type = g.gl_pathv[i];
+        if (read_small(type, text, sizeof text) < 0 || strncmp(text, "Mains", 5) != 0) continue;
+        input = true;
+        char path[400];
+        snprintf(path, sizeof path, "%.*s/online", (int)(strlen(type) - strlen("/type")), type);
+        if (read_small(path, text, sizeof text) >= 0 && text[0] == '1') online = true;
+    }
+    globfree(&g);
+    return input && !online;
+}
+
 void focus_free(struct focus_set *set) {
     for (size_t i = 0; i < set->n; i++) free(set->units[i].nice);
     free(set->units);

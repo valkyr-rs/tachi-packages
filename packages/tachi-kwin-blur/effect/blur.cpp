@@ -16,6 +16,7 @@
 #include "blur.h"
 #include "focusstate.h"
 
+#include <core/colorspace.h>
 #include <core/rendertarget.h>
 #include <core/renderviewport.h>
 #include <effect/effecthandler.h>
@@ -39,6 +40,12 @@
 
 namespace KWin
 {
+
+// Two colour descriptions are often equal without being the same one.
+static bool sameColour(const std::shared_ptr<ColorDescription> &a, const std::shared_ptr<ColorDescription> &b)
+{
+    return a.get() == b.get() || (a && b && *a == *b);
+}
 
 // How much smaller the copy of what is behind is than the screen.
 static constexpr int s_shrink = 4;
@@ -131,7 +138,7 @@ TachiBlurEffect::TachiBlurEffect()
     });
     connect(effects, &EffectsHandler::windowDeleted, this, [this](EffectWindow *w) {
         m_windows.remove(w);
-        m_copies.remove(w);
+        dropCopy(w);
         m_marks.erase(w);
         allChanged();
     });
@@ -139,6 +146,7 @@ TachiBlurEffect::TachiBlurEffect()
     connect(effects, &EffectsHandler::desktopChanged, this, [this]() {
         // A desktop switch invalidates every backdrop. Keep allocations
         // only for windows that can still use them on the new desktop.
+        effects->makeOpenGLContextCurrent();
         for (auto it = m_copies.begin(); it != m_copies.end();) {
             if (!it.key()->isVisible()) {
                 it = m_copies.erase(it);
@@ -177,7 +185,7 @@ void TachiBlurEffect::watch(EffectWindow *w)
     // again when the window comes back.
     const auto shownChanged = [this](EffectWindow *window) {
         if (window->isMinimized() || window->isHidden()) {
-            m_copies.remove(window);
+            dropCopy(window);
         }
         allChanged();
     };
@@ -185,11 +193,21 @@ void TachiBlurEffect::watch(EffectWindow *w)
     connect(w, &EffectWindow::minimizedChanged, this, shownChanged);
     connect(w, &EffectWindow::windowOpacityChanged, this, [this, w]() {
         if (w->opacity() >= 1.0) {
-            m_copies.remove(w);
+            dropCopy(w);
         }
         mark(w);
         invalidateCopies();
     });
+}
+
+// Frees a window's copy. KWin has its graphics context ready while painting,
+// not when it reports a change, so ask for it.
+void TachiBlurEffect::dropCopy(EffectWindow *w)
+{
+    if (m_copies.contains(w)) {
+        effects->makeOpenGLContextCurrent();
+        m_copies.remove(w);
+    }
 }
 
 void TachiBlurEffect::mark(EffectWindow *w)
@@ -441,7 +459,8 @@ bool TachiBlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
     }
     Copy &copy = *slot;
     const QSize needed(std::max(1, int(std::ceil(sample.width() * small))), std::max(1, int(std::ceil(sample.height() * small))));
-    if (copy.stale || copy.sample != sample || copy.scale != scale || !copy.taken || effects->activeFullScreenEffect()) {
+    if (copy.stale || copy.sample != sample || copy.scale != scale || !copy.taken
+        || !sameColour(copy.colour, renderTarget.colorDescription()) || effects->activeFullScreenEffect()) {
         if (!retake(copy, renderTarget, viewport, sample, needed)) {
             copy.stale = true;
             return effects->drawWindow(renderTarget, viewport, w, mask, deviceRegion, data);
@@ -451,6 +470,7 @@ bool TachiBlurEffect::drawWindow(const RenderTarget &renderTarget, const RenderV
         copy.stale = !paintedArea.contains(Rect(sample));
         copy.sample = sample;
         copy.scale = scale;
+        copy.colour = renderTarget.colorDescription();
     }
     GLTexture *texture = copy.soft.get();
 

@@ -265,6 +265,11 @@ int main(int argc, char **argv) {
     focus_forget(&set, steam);
     CHECK(set.n == 2 && !focus_find(&set, "app-steam@3c.scope"));
 
+    /* KWin's effect is switched off: an empty list, and everything is gone. */
+    CHECK(focus_read(&set, list, 0, me) == 0);
+    CHECK((u = focus_find(&set, "app-org.kde.dolphin@1a.service")) && u->state == FOCUS_GONE);
+    CHECK(focus_read(&set, list, 20, me) == 4);
+
     /* A broken list changes nothing. */
     CHECK(focus_read(&set, list, 7, me) < 0);
     CHECK((u = focus_find(&set, "app-org.kde.dolphin@1a.service")) && u->state == FOCUS_FRONT);
@@ -279,6 +284,17 @@ int main(int argc, char **argv) {
     put("sys/devices/system/cpu/cpu0/cpu_capacity", "1024\n");
     put("sys/devices/system/cpu/cpu1/cpu_capacity", "1024\n");
     CHECK(focus_slow_core_share() == 100);
+
+    /* On battery only with a charger input that has nothing in it. */
+    CHECK(!focus_on_battery());
+    put("sys/class/power_supply/macsmc-battery/type", "Battery\n");
+    put("sys/class/power_supply/macsmc-battery/online", "1\n");
+    CHECK(!focus_on_battery());
+    put("sys/class/power_supply/macsmc-ac/type", "Mains\n");
+    put("sys/class/power_supply/macsmc-ac/online", "0\n");
+    CHECK(focus_on_battery());
+    put("sys/class/power_supply/macsmc-ac/online", "1\n");
+    CHECK(!focus_on_battery());
     snprintf(s, sizeof s, "%s/nothing", root);
     CHECK(focus_slow_core_share() == 100);
 

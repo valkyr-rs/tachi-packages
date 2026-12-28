@@ -3935,6 +3935,8 @@ void BPF_STRUCT_OPS(bpfland_running, struct task_struct *p)
 	if (!tctx)
 		return;
 	WRITE_ONCE(tctx->state, TASK_NONE);
+	/* Its wait is over, see move_overdue(). */
+	WRITE_ONCE(tctx->node.node.since, 0);
 
 	now = scx_bpf_now();
 	if (!no_focus)
@@ -4062,6 +4064,9 @@ void BPF_STRUCT_OPS(bpfland_quiescent, struct task_struct *p, u64 deq_flags)
 	 */
 	if (deq_flags & SCX_DEQ_SLEEP) {
 		u64 burst = MIN(tctx->burst, slice_ns);
+
+		/* The CPU its last tick found is out of date when it wakes. */
+		tctx->target = 0;
 
 		if (!no_focus) {
 			/* Did it sleep right after it woke another? See left_to(). */
@@ -4229,6 +4234,7 @@ void BPF_STRUCT_OPS(bpfland_enable, struct task_struct *p)
 	tctx->vlag = 0;
 	/* It may have been woken long ago and run as a real-time task since. */
 	tctx->wake_us = 0;
+	WRITE_ONCE(tctx->node.node.since, 0);
 	tctx->home = cpu;
 	here = cpu_ctx(cpu);
 	if (here)

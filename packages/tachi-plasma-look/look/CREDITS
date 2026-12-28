@@ -1,0 +1,18 @@
+Tachi's Plasma look is under the GNU General Public License, version 2 or later.
+
+These drawings in /usr/share/plasma/desktoptheme/tachi are changed versions of
+those in Mokka, a Plasma style by FGD for Garuda Linux, based on Utterly-Round
+(https://gitlab.com/garuda-linux/themes-and-settings/settings/garuda-mokka,
+commit 4986d764). They are under the Creative Commons Attribution-ShareAlike
+4.0 licence, as Mokka is: https://creativecommons.org/licenses/by-sa/4.0/
+
+  widgets/tabbar.svg                  no highlight behind the selected tab
+  widgets/lineedit.svg                no bright look when clicked
+  widgets/line.svg                    see-through divider lines
+  dialogs/background.svg              a thin right edge
+  translucent/dialogs/background.svg  the same
+  opaque/dialogs/background.svg       the same
+
+The files that link to /usr/share/plasma/desktoptheme/Mokka are Mokka's own,
+from the package plasma-theme-mokka, which has the licence's full text in
+/usr/share/licenses/plasma-theme-mokka/LICENSE.md.

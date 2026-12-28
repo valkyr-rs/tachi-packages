@@ -46,6 +46,19 @@ touch "$t/game"
 rm -rf "$t/ps/BAT0" "$t/game"
 [ "$(pw)" = "battery 0 game 0" ] || bad "no battery: $(pw)"
 
+# Temperatures: the die's zone, or each part's where there is none (M2 Pro).
+zone() { # number type limit
+  mkdir -p "$t/heat/thermal_zone$1"; echo "$2" > "$t/heat/thermal_zone$1/type"
+  echo passive > "$t/heat/thermal_zone$1/trip_point_0_type"; echo "$3" > "$t/heat/thermal_zone$1/trip_point_0_temp"
+}
+heat() { "$loader" --sysfs "$t/sys" --print-topology --thermal "$t/heat" | grep '^heat'; }
+[ "$(heat)" = "heat 0" ] || bad "no sensors: $(heat)"
+zone 0 cpu-e0-thermal 105000; zone 1 battery-thermal 60000
+for c in 0 1 2 3 4 5 6 7; do zone $((c + 2)) cpu-p0$c-thermal 105000; zone $((c + 10)) cpu-p1$c-thermal 105000; done
+[ "$(heat)" = "heat 17" ] || bad "M2 Pro sensors: $(heat)"
+zone 18 cpu-die-thermal 116000; zone 19 gpu0-thermal 110000
+[ "$(heat)" = "heat 2" ] || bad "M4 Pro sensors: $(heat)"
+
 out=$("$loader" --sysfs "$t/sys" --print-topology --powersave)
 grep -q '^cpu 0 .* tier 0 ' <<<"$out" && grep -q '^cpu 13 .* tier 1 ' <<<"$out" || bad "power saving does not put the efficiency cores first"
 

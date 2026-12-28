@@ -22,6 +22,7 @@ namespace KWin
 {
 
 class GLFramebuffer;
+class ColorDescription;
 class GLShader;
 class GLTexture;
 
@@ -57,6 +58,7 @@ private:
         std::unique_ptr<GLFramebuffer> softBuffer;
         QRect sample; // screen area it was taken from
         double scale = 0.0;
+        std::shared_ptr<ColorDescription> colour; // of the picture it was taken from
         bool stale = true;
     };
 
@@ -64,6 +66,7 @@ private:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void watch(EffectWindow *w);
     void mark(EffectWindow *w);
+    void dropCopy(EffectWindow *w);
     void behindChanged(EffectWindow *source);
     void invalidateCopies();
     void allChanged();

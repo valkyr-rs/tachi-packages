@@ -72,6 +72,7 @@
 
 /* tachi-lavd-profile keeps this file while a game runs. */
 #define POWER_SUPPLY "/sys/class/power_supply"
+#define THERMAL "/sys/class/thermal"
 #define GAME_RUNNING "/run/tachi-game/running"
 
 static struct {
@@ -81,7 +82,7 @@ static struct {
 	bool fixed_slice, fixed_granularity, fixed_credit;
 	u64 test_tiers, exit_dump_len;
 	double stats;
-	const char *sysfs, *power_supply, *game_file;
+	const char *sysfs, *power_supply, *game_file, *thermal;
 } opt = {
 	.slice_us = 1600,
 	.lag_bound_us = 10000,
@@ -90,6 +91,7 @@ static struct {
 	.sysfs = "/sys/devices/system/cpu",
 	.power_supply = POWER_SUPPLY,
 	.game_file = GAME_RUNNING,
+	.thermal = THERMAL,
 };
 
 static volatile sig_atomic_t stopping;
@@ -533,6 +535,8 @@ static void apply_ranking(struct scx_tachi *skel, const struct ranking *rk)
 }
 
 /* For tests: the topology and ranking, as read, one line a CPU. */
+static unsigned heat_sensors(void);
+
 static int print_topology(void)
 {
 	struct ranking rk;
@@ -546,6 +550,7 @@ static int print_topology(void)
 	       T.nr_online, T.llcs.nr, T.nodes.nr, T.cores.nr, T.smt, rk.nr,
 	       rk.source ? rk.source : "none");
 	printf("battery %d game %d\n", on_battery(), game_running());
+	printf("heat %u\n", heat_sensors());
 	for (int cpu = 0; cpu < (int)T.nr_cpu_ids; cpu++)
 		if (T.online[cpu])
 			printf("cpu %d llc %d core %d node %d tier %u capacity %u\n", cpu,
@@ -1101,6 +1106,7 @@ static void usage(const char *name)
 		"      --sysfs DIR             read the topology from DIR, not sysfs\n"
 		"      --print-topology        print the topology and ranking, then exit\n"
 		"      --power-supply DIR      read the power supplies from DIR\n"
+		"      --thermal DIR           read the temperatures from DIR\n"
 		"      --game-file FILE        a game runs while FILE exists\n",
 		name);
 }
@@ -1140,7 +1146,7 @@ int main(int argc, char **argv)
 {
 	enum {
 		O_VTB = 256, O_ROT, O_NAP, O_NPR, O_NEL, O_NVL, O_NVB, O_NFO, O_PWR, O_STA, O_TT, O_EDL,
-		O_SYS, O_PRT, O_PWS, O_GAM,
+		O_SYS, O_PRT, O_PWS, O_THE, O_GAM,
 	};
 	static const struct option longs[] = {
 		{ "slice-us", required_argument, 0, 's' },
@@ -1161,6 +1167,7 @@ int main(int argc, char **argv)
 		{ "sysfs", required_argument, 0, O_SYS },
 		{ "print-topology", no_argument, 0, O_PRT },
 		{ "power-supply", required_argument, 0, O_PWS },
+		{ "thermal", required_argument, 0, O_THE },
 		{ "game-file", required_argument, 0, O_GAM },
 		{ "verbose", no_argument, 0, 'v' },
 		{ "help", no_argument, 0, 'h' },
@@ -1192,6 +1199,7 @@ int main(int argc, char **argv)
 		case O_SYS: opt.sysfs = optarg; break;
 		case O_PRT: opt.print_topology = true; break;
 		case O_PWS: opt.power_supply = optarg; break;
+		case O_THE: opt.thermal = optarg; break;
 		case O_GAM: opt.game_file = optarg; break;
 		case 'v': opt.verbose = true; break;
 		case 'h': usage(argv[0]); return 0;

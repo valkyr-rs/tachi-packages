@@ -3,10 +3,11 @@
 # window frames with title bars that match the windows.
 pkgname=tachi-plasma-look
 pkgver=1
-pkgrel=19
+pkgrel=20
 pkgdesc="Tachi's Plasma look-and-feel, colours and bar layout"
 arch=('any')
-license=('GPL-2.0-or-later')
+# Mokka's drawings that Tachi changed keep Mokka's licence, see look/CREDITS.
+license=('GPL-2.0-or-later' 'CC-BY-SA-4.0')
 url='https://github.com/valkyr-rs/tachi-packages'
 depends=('plasma-workspace' 'tachi-splash' 'breeze' 'inter-font' 'keepassxc' 'oo7' 'slot-ars-dark-icons' 'plasma-theme-mokka')
 makedepends=('keepassxc' 'plasma-theme-mokka')
@@ -107,4 +108,6 @@ package() {
   # KDE Wallet is switched off: it never opens, prompts or stores anything.
   install -Dm644 "$startdir/look/kwalletrc" "$pkgdir/etc/xdg/kwalletrc"
   install -Dm644 "$startdir/look/baloofilerc" "$pkgdir/etc/xdg/baloofilerc"
+
+  install -Dm644 "$startdir/look/CREDITS" "$pkgdir/usr/share/licenses/$pkgname/CREDITS"
 }

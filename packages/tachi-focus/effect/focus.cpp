@@ -51,6 +51,13 @@ TachiFocusEffect::TachiFocusEffect()
     schedule();
 }
 
+// Switched off or KWin is closing: nobody follows the windows any more. An
+// empty list puts every app back to normal instead of leaving hidden ones slow.
+TachiFocusEffect::~TachiFocusEffect()
+{
+    emitStates(QByteArray());
+}
+
 void TachiFocusEffect::hello()
 {
     send(true);
@@ -112,6 +119,11 @@ void TachiFocusEffect::send(bool always)
         return;
     }
     m_last = records;
+    emitStates(records);
+}
+
+void TachiFocusEffect::emitStates(const QByteArray &records)
+{
     QDBusMessage msg = QDBusMessage::createSignal(path, iface, QStringLiteral("States"));
     msg << records;
     QDBusConnection::sessionBus().send(msg);

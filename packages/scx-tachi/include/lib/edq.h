@@ -27,7 +27,10 @@ struct scx_edq_node {
 	u64 min_slice;
 	u64 seq;
 	u32 color;
-	/* When it was queued, in units of 1 << 20 ns. */
+	/*
+	 * When it was first queued since it last ran, in units of 1 << 20 ns.
+	 * Whoever runs the task sets it to 0.
+	 */
 	u32 since;
 };
 

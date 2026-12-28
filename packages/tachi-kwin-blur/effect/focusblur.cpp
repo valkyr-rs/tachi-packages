@@ -14,6 +14,7 @@
 #include "focusblur.h"
 #include "focusstate.h"
 
+#include <core/colorspace.h>
 #include <core/rendertarget.h>
 #include <core/renderviewport.h>
 #include <effect/effecthandler.h>
@@ -22,6 +23,7 @@
 #include <opengl/glshader.h>
 #include <opengl/glshadermanager.h>
 #include <opengl/gltexture.h>
+#include <scene/scene.h>
 #include <scene/windowitem.h>
 
 #include <KConfigGroup>
@@ -36,6 +38,12 @@
 
 namespace KWin
 {
+
+// Two colour descriptions are often equal without being the same one.
+static bool sameColour(const std::shared_ptr<ColorDescription> &a, const std::shared_ptr<ColorDescription> &b)
+{
+    return a.get() == b.get() || (a && b && *a == *b);
+}
 
 // The copy is this many times smaller than the screen, each way.
 static constexpr int s_shrink = 8;
@@ -105,9 +113,22 @@ TachiFocusBlurEffect::TachiFocusBlurEffect()
 {
     reconfigure(ReconfigureAll);
     connect(effects, &EffectsHandler::windowAdded, this, &TachiFocusBlurEffect::track);
+    // KWin has its graphics context ready while painting, not in these.
     connect(effects, &EffectsHandler::windowDeleted, this, [this](EffectWindow *w) {
-        m_copies.remove(w);
+        if (m_copies.contains(w)) {
+            effects->makeOpenGLContextCurrent();
+            m_copies.remove(w);
+        }
         m_marks.erase(w);
+    });
+    connect(effects, &EffectsHandler::viewRemoved, this, [this](RenderView *view) {
+        effects->makeOpenGLContextCurrent();
+        for (const auto &copies : std::as_const(m_copies)) {
+            copies->erase(view);
+        }
+        if (m_view == view) {
+            m_view = nullptr;
+        }
     });
     connect(effects, &EffectsHandler::windowActivated, this, &TachiFocusBlurEffect::updateTarget);
     const auto windows = effects->stackingOrder();
@@ -138,8 +159,8 @@ void TachiFocusBlurEffect::reconfigure(ReconfigureFlags)
     const KConfigGroup group = KSharedConfig::openConfig(QStringLiteral("kwinrc"))->group(QStringLiteral("Effect-tachifocusblur"));
     m_passes = std::clamp(group.readEntry("Passes", 4), 1, 8);
     m_durationMs = std::clamp(group.readEntry("Duration", 120), 0, 1000);
-    for (const auto &copy : std::as_const(m_copies)) {
-        copy->stale = true;
+    for (auto it = m_copies.cbegin(); it != m_copies.cend(); ++it) {
+        makeStale(it.key());
     }
     repaintDesktops();
 }
@@ -149,22 +170,25 @@ void TachiFocusBlurEffect::track(EffectWindow *w)
     if (!w->isDesktop()) {
         return;
     }
-    m_copies.insert(w, std::make_shared<Copy>());
+    m_copies.insert(w, std::make_shared<Copies>());
     updateMarks();
     // The wallpaper changed (or the desktop redrew): make the copy again,
     // but only when it is next shown blurred.
     connect(w, &EffectWindow::windowDamaged, this, [this, w]() {
-        auto it = m_copies.find(w);
-        if (it != m_copies.end()) {
-            (*it)->stale = true;
-        }
+        makeStale(w);
     });
     connect(w, &EffectWindow::windowFrameGeometryChanged, this, [this, w]() {
-        auto it = m_copies.find(w);
-        if (it != m_copies.end()) {
-            (*it)->stale = true;
-        }
+        makeStale(w);
     });
+}
+
+void TachiFocusBlurEffect::makeStale(EffectWindow *w)
+{
+    if (const auto it = m_copies.constFind(w); it != m_copies.cend()) {
+        for (auto &[view, copy] : **it) {
+            copy.stale = true;
+        }
+    }
 }
 
 void TachiFocusBlurEffect::updateTarget()
@@ -235,13 +259,21 @@ void TachiFocusBlurEffect::prePaintScreen(ScreenPrePaintData &data)
         }
     }
     // A copy is made from the whole wallpaper, so repaint it all when one
-    // is due.
+    // is due: also during the fade back to sharp, which still shows it.
+    m_view = data.view;
     m_needWallpaper = false;
-    if (m_target > 0.0) {
+    if (m_view && (m_level > 0.0 || m_target > 0.0)) {
+        const QRectF shown = m_view->viewport();
         for (auto it = m_copies.cbegin(); it != m_copies.cend(); ++it) {
-            if ((*it)->stale) {
+            const QRectF box = it.key()->frameGeometry();
+            if (it.key()->isDeleted() || !it.key()->isVisible() || !box.intersects(shown)) {
+                continue;
+            }
+            Copy &copy = (**it)[m_view];
+            copy.prepared = copy.stale;
+            if (copy.stale) {
                 m_needWallpaper = true;
-                data.paint += Region(Rect(it.key()->frameGeometry().toAlignedRect()));
+                data.paint += Region(Rect(box.toAlignedRect()));
             }
         }
     }
@@ -263,6 +295,7 @@ void TachiFocusBlurEffect::postPaintScreen()
     if (m_level != m_target) {
         repaintDesktops();
     }
+    m_view = nullptr;
     effects->postPaintScreen();
 }
 
@@ -325,6 +358,8 @@ bool TachiFocusBlurEffect::remake(Copy &copy, const RenderTarget &renderTarget, 
         GLFramebuffer::popFramebuffer();
     }
     copy.stale = false;
+    copy.prepared = false;
+    copy.colour = renderTarget.colorDescription();
     return true;
 }
 
@@ -333,12 +368,28 @@ bool TachiFocusBlurEffect::drawWindow(const RenderTarget &renderTarget, const Re
 {
     const bool drawn = effects->drawWindow(renderTarget, viewport, w, mask, deviceRegion, data);
     auto it = m_copies.find(w);
-    if (it == m_copies.end() || m_level <= 0.0 || !effects->isOpenGLCompositing()) {
+    // Between frames KWin draws windows into small previews: those stay sharp.
+    if (it == m_copies.end() || m_level <= 0.0 || !m_view || !effects->isOpenGLCompositing()) {
         return drawn;
     }
-    Copy &copy = **it;
+    const auto found = (*it)->find(m_view);
+    if (found == (*it)->end()) {
+        return drawn;
+    }
+    Copy &copy = found->second;
     const QRectF box = w->frameGeometry();
-    if (copy.stale && !remake(copy, renderTarget, viewport, box)) {
+    if (copy.prepared) {
+        if (!remake(copy, renderTarget, viewport, box)) {
+            return drawn;
+        }
+    } else if (!copy.stale && !sameColour(copy.colour, renderTarget.colorDescription())) {
+        // The screen's brightness or colours changed, and the copy has the old
+        // ones. Only a frame that draws the whole wallpaper can make it again:
+        // ask for one, and use the old copy until then.
+        copy.stale = true;
+        w->addRepaintFull();
+    }
+    if (!copy.texture[0]) {
         return drawn;
     }
 

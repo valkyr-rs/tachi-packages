@@ -9,7 +9,7 @@ struct hints {
 	struct {
 		char temp[256];
 		long trip;
-	} zone[4];
+	} zone[24];
 	unsigned zones, high;
 	double sampled, thermal_due, next;
 	unsigned long long busy;
@@ -62,6 +62,91 @@ static long millidegrees(const char *path)
 	return end != line && !*end && n > 0 && n < 160000 ? n : -1;
 }
 
+enum { HEAT_CPU = 1, HEAT_GPU = 2, HEAT_PART = 4 };
+
+/* What a thermal zone measures, by its name. Most Macs have a zone for the
+ * hottest spot of a die. The M2 Pro and Max only have one for each part of the
+ * CPU (cpu-e0-thermal, cpu-p17-thermal). */
+static int heat_of(const char *type)
+{
+	if (!strncmp(type, "soc-die", 7))
+		return HEAT_CPU | HEAT_GPU;
+	if (!strncmp(type, "cpu-die", 7))
+		return HEAT_CPU;
+	if (!strncmp(type, "gpu-die", 7) || !strcmp(type, "gpu-thermal"))
+		return HEAT_GPU;
+	if (!strncmp(type, "cpu-e", 5) || !strncmp(type, "cpu-p", 5))
+		return HEAT_CPU | HEAT_PART;
+	if (!strncmp(type, "gpu", 3) && type[3] >= '0' && type[3] <= '9')
+		return HEAT_GPU | HEAT_PART;
+	return 0;
+}
+
+/* Some Apple zones have an early switch-on trip as well as a higher passive
+ * limit. Use the latter. */
+static long heat_limit(const char *dir)
+{
+	char path[512], type[64];
+	long limit = -1;
+
+	for (int j = 0; j < 16; j++) {
+		snprintf(path, sizeof(path), "%s/trip_point_%d_type", dir, j);
+		if (!read_line(path, type, sizeof(type)))
+			break;
+		if (strcmp(type, "passive"))
+			continue;
+		snprintf(path, sizeof(path), "%s/trip_point_%d_temp", dir, j);
+		long trip = millidegrees(path);
+		if (trip > limit)
+			limit = trip;
+	}
+	return limit;
+}
+
+static void find_heat(struct hints *h)
+{
+	char path[512], type[64];
+	glob_t list = {};
+	int whole = 0;
+
+	snprintf(path, sizeof(path), "%s/thermal_zone[0-9]*", opt.thermal);
+	if (!glob(path, 0, NULL, &list)) {
+		/* The dies first. Their parts only where no die has them: each
+		 * reading asks the Mac's own controller. */
+		for (int parts = 0; parts < 2; parts++) {
+			int found = 0;
+
+			for (size_t i = 0; i < list.gl_pathc && h->zones < ARRAY_SIZE(h->zone); i++) {
+				const char *dir = list.gl_pathv[i];
+
+				snprintf(path, sizeof(path), "%s/type", dir);
+				if (!read_line(path, type, sizeof(type)))
+					continue;
+				int heat = heat_of(type);
+				if (!heat || !!(heat & HEAT_PART) != parts || (heat & whole))
+					continue;
+				long limit = heat_limit(dir);
+				if (limit < 40000)
+					continue;
+				snprintf(h->zone[h->zones].temp, sizeof(h->zone[0].temp), "%s/temp", dir);
+				h->zone[h->zones++].trip = limit;
+				found |= heat;
+			}
+			whole = found;
+		}
+	}
+	globfree(&list);
+}
+
+/* For --print-topology. */
+static unsigned heat_sensors(void)
+{
+	struct hints h = {};
+
+	find_heat(&h);
+	return h.zones;
+}
+
 static void find_sensors(struct hints *h)
 {
 	glob_t list = {};
@@ -69,38 +154,7 @@ static void find_sensors(struct hints *h)
 	if (!glob("/sys/class/drm/card[0-9]*/device/agx_stats", 0, NULL, &list))
 		snprintf(h->agx, sizeof(h->agx), "%s", list.gl_pathv[0]);
 	globfree(&list);
-	list = (glob_t){};
-	if (!glob("/sys/class/thermal/thermal_zone[0-9]*", 0, NULL, &list)) {
-		for (size_t i = 0; i < list.gl_pathc && h->zones < ARRAY_SIZE(h->zone); i++) {
-			const char *dir = list.gl_pathv[i];
-			char path[512], type[64];
-			long limit = -1;
-
-			snprintf(path, sizeof(path), "%s/type", dir);
-			if (!read_line(path, type, sizeof(type)) ||
-			    (strncmp(type, "soc-die", 7) && strncmp(type, "cpu-die", 7) &&
-			     strncmp(type, "gpu-die", 7) && strcmp(type, "gpu-thermal")))
-				continue;
-			/* Some Apple zones have an early switch-on trip as well
-			 * as a higher passive limit. Use the latter. */
-			for (int j = 0; j < 16; j++) {
-				snprintf(path, sizeof(path), "%s/trip_point_%d_type", dir, j);
-				if (!read_line(path, type, sizeof(type)))
-					break;
-				if (strcmp(type, "passive"))
-					continue;
-				snprintf(path, sizeof(path), "%s/trip_point_%d_temp", dir, j);
-				long trip = millidegrees(path);
-				if (trip > limit)
-					limit = trip;
-			}
-			if (limit < 40000)
-				continue;
-			snprintf(h->zone[h->zones].temp, sizeof(h->zone[0].temp), "%s/temp", dir);
-			h->zone[h->zones++].trip = limit;
-		}
-	}
-	globfree(&list);
+	find_heat(h);
 }
 
 /* Qualified firmware telemetry takes precedence. Older firmware exports

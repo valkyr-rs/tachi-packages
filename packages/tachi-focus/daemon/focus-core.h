@@ -106,4 +106,8 @@ uint64_t focus_slice_low(uint64_t usage, uint64_t ram, uint64_t sent);
  * a task on the slow cores. 100 when all cores are alike or unknown. */
 int focus_slow_core_share(void);
 
+/* Whether this Mac runs on its battery: it has a charger input and nothing is
+ * plugged in. Desktops and virtual machines have none: false. */
+bool focus_on_battery(void);
+
 void focus_free(struct focus_set *set);

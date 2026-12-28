@@ -9,20 +9,22 @@
  *   in front:  CPU weight 200, its memory protected (memory.low: up to a
  *              quarter of RAM of what it uses), no core cap;
  *   on screen: CPU weight 100 (normal), no protection, no core cap;
- *   hidden:    CPU weight 25, a core cap at the slow cores' speed
- *              (cpu.uclamp.max) so it can live on the efficiency cores,
- *              and every thread's priority lowered by 10 (nice).
+ *   hidden:    CPU weight 25, every thread's priority lowered by 10
+ *              (nice) and, on battery only, a core cap at the slow cores'
+ *              speed (cpu.uclamp.max) so it can live on the efficiency cores.
  *
  * Why both: BORE (the kernel's own scheduler) follows the CPU weight and
  * the core cap; LAVD and the other sched_ext schedulers ignore those but
  * follow each thread's priority. Memory protection works under all of them.
- * Hidden apps still get every bit of CPU nobody else wants; nothing is
- * frozen or capped hard, so a download or a build on another desktop goes
- * on. Sound is untouched: audio threads run at real-time priority, which
+ * Nothing is frozen, so a download or a build on another desktop goes on.
+ * On the charger it gets every bit of CPU nobody else wants. On battery the
+ * core cap keeps it at the slow cores' speed even when the fast ones are idle:
+ * it takes longer and uses less. Sound is untouched: audio threads run at real-time priority, which
  * none of this changes.
  *
  * Apps that lose their last window go back to normal and are forgotten;
- * so does everything when tachi-focusd stops. The old priorities of hidden
+ * so does everything when tachi-focusd stops, KWin ends or its effect is
+ * switched off. The old priorities of hidden
  * apps are kept in the user's runtime folder too, so one that starts after
  * a crash puts them back. It needs CAP_SYS_NICE (set on the file by the
  * package) only to put lowered priorities back.
@@ -41,6 +43,7 @@
 #include <unistd.h>
 
 #include <systemd/sd-bus.h>
+#include <systemd/sd-device.h>
 #include <systemd/sd-event.h>
 
 #define PATH "/org/tachi/Focus"
@@ -50,6 +53,7 @@ static sd_bus *bus;
 static struct focus_set apps;
 static uid_t me;
 static int slow_share = 100;
+static bool on_battery;
 static uint64_t ram_bytes;
 static char kwin[128]; /* KWin's unique bus name, to trust its list only */
 static sd_event *loop;
@@ -104,13 +108,14 @@ static void cg_path(const struct focus_unit *u, const char *file, char *out, siz
     snprintf(out, size, "%s%s/%s", focus_cgroup_root, u->cgroup, file);
 }
 
-/* The core cap: the file exists once systemd has the cpu controller on for
+/* The core cap, only on battery: with a charger in, a hidden app may use the
+ * fast cores when nobody else does. The file exists once systemd has the cpu controller on for
  * the unit, which setting its CPU weight does. */
 static void set_core_cap(const struct focus_unit *u, int state) {
     if (slow_share >= 100) return; /* all cores alike: nothing to steer */
     char path[700], value[16];
     cg_path(u, "cpu.uclamp.max", path, sizeof path);
-    if (state == FOCUS_HIDDEN)
+    if (state == FOCUS_HIDDEN && on_battery)
         snprintf(value, sizeof value, "%d", slow_share);
     else
         snprintf(value, sizeof value, "max");
@@ -330,6 +335,31 @@ static void find_kwin(void) {
     sd_bus_error_free(&e);
 }
 
+/* KWin came, went or restarted. Without it nobody says which app is where: all
+ * go back to normal. A new one's effect sends the whole list by itself. */
+static int on_kwin(sd_bus_message *m, void *data, sd_bus_error *err) {
+    (void)data;
+    (void)err;
+    const char *name, *before, *now;
+    if (sd_bus_message_read(m, "sss", &name, &before, &now) < 0 || strcmp(name, "org.kde.KWin") != 0) return 0;
+    snprintf(kwin, sizeof kwin, "%s", now);
+    if (!*now && focus_read(&apps, (const uint8_t *)"", 0, me) >= 0) apply_all();
+    return 0;
+}
+
+/* The charger went in or out: the hidden apps' core cap follows. */
+static int on_power(sd_device_monitor *monitor, sd_device *device, void *data) {
+    (void)monitor;
+    (void)device;
+    (void)data;
+    bool now = focus_on_battery();
+    if (now == on_battery) return 0;
+    on_battery = now;
+    for (size_t i = 0; i < apps.n; i++)
+        if (apps.units[i].applied == FOCUS_HIDDEN) set_core_cap(&apps.units[i], FOCUS_HIDDEN);
+    return 0;
+}
+
 static int on_states(sd_bus_message *m, void *data, sd_bus_error *err) {
     (void)data;
     (void)err;
@@ -401,12 +431,26 @@ int main(void) {
     if (r >= 0) r = sd_event_add_signal(ev, NULL, SIGTERM, on_stop, NULL);
     if (r >= 0) r = sd_event_add_signal(ev, NULL, SIGINT, on_stop, NULL);
     if (r >= 0) r = sd_bus_match_signal(bus, NULL, NULL, PATH, IFACE, "States", on_states, NULL);
+    if (r >= 0)
+        r = sd_bus_add_match(bus, NULL,
+                             "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
+                             "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.KWin'",
+                             on_kwin, NULL);
     loop = ev;
     if (r < 0) {
         fprintf(stderr, "tachi-focusd: cannot start: %s\n", strerror(-r));
         return 1;
     }
     find_kwin();
+    on_battery = focus_on_battery();
+    sd_device_monitor *power = NULL;
+    if (slow_share < 100) {
+        r = sd_device_monitor_new(&power);
+        if (r >= 0) r = sd_device_monitor_filter_add_match_subsystem_devtype(power, "power_supply", NULL);
+        if (r >= 0) r = sd_device_monitor_attach_event(power, ev);
+        if (r >= 0) r = sd_device_monitor_start(power, on_power, NULL);
+        if (r < 0) fprintf(stderr, "tachi-focusd: charger changes not seen: %s\n", strerror(-r));
+    }
     /* The program has a capability, so it goes by the user, not by
      * XDG_RUNTIME_DIR (see open_user_bus). Apps left lowered by a crash go
      * back to normal here; the list from KWin then sorts them again. */
@@ -417,6 +461,7 @@ int main(void) {
     sd_bus_emit_signal(bus, PATH, IFACE, "Hello", "");
     fprintf(stderr, "tachi-focusd: running; slow cores at %d%% of the fast ones\n", slow_share);
     r = sd_event_loop(ev);
+    sd_device_monitor_unref(power);
     sd_bus_flush_close_unref(bus);
     sd_event_unref(ev);
     return r < 0 ? 1 : 0;

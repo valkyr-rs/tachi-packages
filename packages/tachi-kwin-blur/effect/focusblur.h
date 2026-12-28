@@ -24,7 +24,9 @@ namespace KWin
 
 class GLFramebuffer;
 class GLShader;
+class ColorDescription;
 class GLTexture;
+class RenderView;
 
 class TachiFocusBlurEffect : public Effect
 {
@@ -53,19 +55,25 @@ private:
     // A blurred copy of one screen's wallpaper, made once and reused until
     // the wallpaper changes.
     struct Copy {
+        std::shared_ptr<ColorDescription> colour; // of the picture it was taken from
         std::unique_ptr<GLTexture> texture[2];
         std::unique_ptr<GLFramebuffer> framebuffer[2];
         QSize size;
         bool stale = true;
+        bool prepared = false; // this frame draws the whole wallpaper for it
     };
+    // One for each view the wallpaper is drawn in: the screen itself and, say,
+    // a recording of it can differ in scale, brightness and colours.
+    using Copies = std::unordered_map<RenderView *, Copy>;
 
     void track(EffectWindow *w);
     void updateTarget();
     void updateMarks();
     bool remake(Copy &copy, const RenderTarget &renderTarget, const RenderViewport &viewport, const QRectF &box);
     void repaintDesktops();
+    void makeStale(EffectWindow *w);
 
-    QHash<EffectWindow *, std::shared_ptr<Copy>> m_copies; // one per screen's desktop
+    QHash<EffectWindow *, std::shared_ptr<Copies>> m_copies; // one per screen's desktop
     std::unique_ptr<GLShader> m_passShader;
     std::unique_ptr<GLShader> m_drawShader;
     std::vector<GLVertex2D> m_vertices;
@@ -73,6 +81,7 @@ private:
     std::unordered_map<EffectWindow *, ItemEffect> m_marks;
     QElapsedTimer m_clock;
     bool m_needWallpaper = false; // decided once per screen before visiting its windows
+    RenderView *m_view = nullptr; // the one being painted; null between frames
 
     double m_level = 0.0; // 0 sharp, 1 fully blurred
     double m_target = 0.0;

@@ -418,7 +418,9 @@ int scx_edq_insert(scx_edq_t __arg_arena *edq,
 	node->deadline = deadline;
 	node->eligibility = eligibility;
 	node->min_eligibility = eligibility;
-	node->since = scx_bpf_now() >> 20;
+	/* The kernel's watchdog counts on when a waiting task is queued again. */
+	if (!node->since)
+		node->since = (u32)(scx_bpf_now() >> 20) ?: 1;
 	node->slice = slice;
 	node->min_slice = slice;
 	node->seq = edq->seq++;
@@ -564,7 +566,7 @@ u64 scx_edq_pop(scx_edq_t __arg_arena *edq, bool hold)
 }
 
 /*
- * Pop the task that has been queued the longest, whatever its deadline, if
+ * Pop the task that has waited the longest, whatever its deadline, if
  * that is at least @age at @now, both in units of 1 << 20 ns. This looks at
  * every task in the queue: it is for now and then, not for every pick.
  */
@@ -807,6 +809,7 @@ int scx_edq_task_init(scx_edq_task_t __arg_arena *task)
 	WRITE_ONCE(task->node.min_slice, 0);
 	WRITE_ONCE(task->node.seq, 0);
 	WRITE_ONCE(task->node.color, 0);
+	WRITE_ONCE(task->node.since, 0);
 	WRITE_ONCE(task->holdcnt, 0);
 	WRITE_ONCE(task->edq, NULL);
 	return 0;
