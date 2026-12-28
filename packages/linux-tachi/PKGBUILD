@@ -9,7 +9,7 @@
 
 _auroraver=7.4.0
 _aurorarel=26
-pkgrel=1.2
+pkgrel=1.5
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
@@ -21,8 +21,8 @@ _sha256=201ec0bd0ef4f5708cda0debf576335d6e40301ead10c3475195188748813213
 # with its modules, so modules_install signs it with this build's key and
 # 'modprobe apfs' works on a stock install. A module built against the headers
 # later would not carry that signature. Move the pin with the apfs repository.
-_apfs_commit=4974f85d6d45354e1596cad9c46cc697ab90d1cf
-_apfs_sha256=4b946e6a4ad334b11c399fbc03c8a77f26462e15f0af0dfc97a3f50d64acec61
+_apfs_commit=0e87eaf64d4f2aafff42ab4644c6f8c447be21ac
+_apfs_sha256=7dde16fa848e8fb31ab3f8adaee0526c2794880981f8c03c3bfe5be59db3e872
 
 # 1 with a kernel pin whose configuration resolves CONFIG_ARM64_CTXR_EXECMEM=y
 # (aurora-silicon/linux#985), which keeps every kernel code page inside the
@@ -90,6 +90,11 @@ source=(validate-config.py "linux-${_commit}.tar.gz::https://codeload.github.com
         "0032-tachi-m4-max-fixes.patch"
         "0033-aurora25-release-fixes.patch"
         "0034-aurora26-release-fixes.patch"
+        "0035-tachi-audit-kernel-fixes.patch"
+        "0036-tachi-audit-serious-fixes.patch"
+        "0037-linux-74-repairs.patch"
+        "0038-aurora-main-fixes.patch"
+        "0039-linux-74-repairs-fit.patch"
         "tachi_clut224.ppm"
         "tachi.config")
 sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
@@ -108,8 +113,8 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             '9b51b51da7643f3c67fe0ed01fd7d944b9147ec2eb1bcdd9c658e6ec7509c967'
             '4e20f199e3ba9646c5528a545e7bac6ed3956d73010f790a9edd719c90a55742'
             '16c4b0d308fa514c4d96e5cdac543c28d5459cfd2fd9b0272241176a6aceca31'
-            'f563fdcc8186022b53adceb2dc014b536040c535b9f4919be048d28124e40486'
-            'f55bf15aa6363da01d939b3e55bb76f61aeffed05bdd476bede596254da52d54'
+            '12753647f15e58b31d51494aeb203e3026cd08ebf01eea8f1f479982f68fc6b6'
+            '2564217a792e505c053f8d3991a9da374e8c39207a461afb934a23e92f86a2a6'
             '45d6d812cecd888c8d94fe64002b47307b8201b90ef2c9843a82cfc6df5db54e'
             'e542c5ebf21b5da30420b42cfd299e5691dd28ff9f5602943401e74d80b2134f'
             'df737347145f59736f2b980f2924aeb571999b0e3efb0bcefb6829d7f23e3263'
@@ -118,8 +123,13 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             '3ef923a567005e6efeb690aeba31f025ac1f6f6e88de67ea47e1b31cb662c0dd'
             '3771be7979711ff71a82288e3e9c0ad0618c91297b05ae77f07d59898c7b7af5'
             '1e8dc63355e17ae4f975d107d696868f11f8b05b9d8ab9b7338c866cd7c23834'
+            '1d6a88a85d6132cb37aa8482da8a432eb89cd895663fa105695f12a8a4a8dccb'
+            '323131388df485b5258a62d47c24f194d4df7822e4a08350d0fd91a67196cea6'
+            'bd6f7ca1162ddc181e5e25d539cda09e14db4ab9212b5112fe3b0526d53cd48c'
+            '105f4249bf886e36015ee2edeefcd6c2086b26192b34bc6eb878fc888aba2fca'
+            'e18db75a8c015e9ffe5aec64ad31f3ca66a6464d074c7ef769c155da11f2d1ac'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
-            '3b8eb57658b49e89e0976681329f413ddf07b0ffa3e94d74ed41aacefd5914fb')
+            '9ff2d2304769bf72dbbe88c7a1e3cecb9703cdcb9d46b1816324cc859524975f')
 
 
 # Kbuild takes ARCH literally and knows arm64, not aarch64.
@@ -371,7 +381,7 @@ _package() {
 
 _package-headers() {
   pkgdesc="Headers and scripts for building modules for the $pkgdesc kernel"
-  depends=(pahole)
+  depends=(pahole clang llvm lld)
   provides=(linux-asahi-headers=${pkgver} linux-aurora-headers=${pkgver}-${pkgrel})
   conflicts=(linux-asahi-headers linux-aurora-headers)
   replaces=(linux-aurora-headers)

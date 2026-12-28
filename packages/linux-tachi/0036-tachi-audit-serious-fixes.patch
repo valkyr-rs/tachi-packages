@@ -1,0 +1,548 @@
+Tachi: fixes for the serious problems of the kernel audit of 28 December 2026
+
+media/avd: a damaged or unusual H.265 video no longer stops the decoder. A
+  missing reference picture falls back to one that is loaded, a picture whose
+  first slice alone is an I slice gets its references, and a picture that is
+  refused costs only itself.
+accel/ane: memory that a program still holds after closing is not handed to
+  the next program.
+drm/aurora: a program can lengthen the time limit of its compute work, never
+  shorten it below the driver's own, which stopped the GPU for every program.
+pci/apple, dts: every device behind a Thunderbolt port goes through the port's
+  memory protection, or is not enabled.
+
+None of this has been compiled or run yet.
+
+diff --git a/arch/arm64/boot/dts/apple/t6040-usb4.dtsi b/arch/arm64/boot/dts/apple/t6040-usb4.dtsi
+--- a/arch/arm64/boot/dts/apple/t6040-usb4.dtsi
++++ b/arch/arm64/boot/dts/apple/t6040-usb4.dtsi
+@@ -367,8 +367,8 @@
+ 			msi-parent = <&usb4_0_pcie>;
+ 			msi-ranges = <&aic AIC_IRQ 2103 IRQ_TYPE_EDGE_RISING 32>;
+ 			apple,msi-vector-base = <0x20>;
+-			iommu-map = <0x0 &apciec0_dart 0x0 0x100>;
+-			iommu-map-mask = <0xff>;
++			iommu-map = <0x0 &apciec0_dart 0x0 0x40>;
++			iommu-map-mask = <0x3f>;
+ 			bus-range = <0x0 0x80>;
+ 			#address-cells = <3>;
+ 			#size-cells = <2>;
+@@ -451,8 +451,8 @@
+ 			msi-parent = <&usb4_1_pcie>;
+ 			msi-ranges = <&aic AIC_IRQ 2135 IRQ_TYPE_EDGE_RISING 32>;
+ 			apple,msi-vector-base = <0x40>;
+-			iommu-map = <0x0 &apciec1_dart 0x0 0x100>;
+-			iommu-map-mask = <0xff>;
++			iommu-map = <0x0 &apciec1_dart 0x0 0x40>;
++			iommu-map-mask = <0x3f>;
+ 			bus-range = <0x0 0x80>;
+ 			#address-cells = <3>;
+ 			#size-cells = <2>;
+@@ -535,8 +535,8 @@
+ 			msi-parent = <&usb4_2_pcie>;
+ 			msi-ranges = <&aic AIC_IRQ 2167 IRQ_TYPE_EDGE_RISING 32>;
+ 			apple,msi-vector-base = <0x60>;
+-			iommu-map = <0x0 &apciec2_dart 0x0 0x100>;
+-			iommu-map-mask = <0xff>;
++			iommu-map = <0x0 &apciec2_dart 0x0 0x40>;
++			iommu-map-mask = <0x3f>;
+ 			bus-range = <0x0 0x80>;
+ 			#address-cells = <3>;
+ 			#size-cells = <2>;
+diff --git a/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi b/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi
+--- a/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi
++++ b/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi
+@@ -188,8 +188,8 @@
+ 			msi-parent = <&usb4_3_pcie>;
+ 			msi-ranges = <&aic AIC_IRQ 2199 IRQ_TYPE_EDGE_RISING 32>;
+ 			apple,msi-vector-base = <0x80>;
+-			iommu-map = <0x0 &apciec3_dart 0x0 0x100>;
+-			iommu-map-mask = <0xff>;
++			iommu-map = <0x0 &apciec3_dart 0x0 0x40>;
++			iommu-map-mask = <0x3f>;
+ 			bus-range = <0x0 0x80>;
+ 			#address-cells = <3>;
+ 			#size-cells = <2>;
+diff --git a/drivers/accel/ane/ane_h16_program.c b/drivers/accel/ane/ane_h16_program.c
+--- a/drivers/accel/ane/ane_h16_program.c
++++ b/drivers/accel/ane/ane_h16_program.c
+@@ -1134,7 +1134,8 @@ static bool h16_spare_holds(const struct ane_fw_surfac
+ /*
+  * With @data, only memory that already holds exactly those bytes: the H17
+  * firmware can still have what it read at an address before, and asserts in
+- * LOAD when the code there has changed since.
++ * LOAD when the code there has changed since. A spare whose pages its last
++ * client still holds waits until they are released, or until it is freed.
+  */
+ static bool h16_take_spare(struct ane_h16_session *s, size_t size, bool write,
+ 			   const void *data, size_t bytes, struct ane_fw_surface *out)
+@@ -1144,6 +1145,8 @@ static bool h16_take_spare(struct ane_h16_session *s, 
+ 	for (i = 0; i < s->spare_count; i++) {
+ 		if (s->spares[i].surface.size != size || s->spares[i].write != write)
+ 			continue;
++		if (ane_mem_held(s->spares[i].surface.cpu, size))
++			continue;
+ 		if (data && !h16_spare_holds(&s->spares[i].surface, data, bytes))
+ 			continue;
+ 		*out = h16_spare_remove(s, i);
+diff --git a/drivers/accel/ane/ane_mem.h b/drivers/accel/ane/ane_mem.h
+--- a/drivers/accel/ane/ane_mem.h
++++ b/drivers/accel/ane/ane_mem.h
+@@ -5,6 +5,7 @@
+ #include <linux/mm.h>
+ #include <linux/sizes.h>
+ #include <linux/types.h>
++#include <linux/vmalloc.h>
+ 
+ /*
+  * System memory reserve kept free/reclaimable below ANE program, snapshot,
+@@ -48,4 +49,24 @@ static inline bool ane_mem_has_headroom(u64 bytes)
+ 	return ane_mem_headroom_ok(avail, total_bytes, bytes);
+ }
+ 
++/*
++ * Whether anyone besides the driver still holds a page of @cpu, memory that
++ * the driver mapped page by page. A client can hold pages of a buffer through
++ * its mapping (a pipe, a registered io_uring buffer) and keep them after the
++ * mapping and the buffer are gone. It can take no new hold then. Memory still
++ * held must not go to another client: the old one would read, or change, what
++ * the new one puts there.
++ */
++static inline bool ane_mem_held(const void *cpu, size_t size)
++{
++	size_t off;
++
++	if (!is_vmalloc_addr(cpu))
++		return false;
++	for (off = 0; off < size; off += PAGE_SIZE)
++		if (page_count(vmalloc_to_page((const u8 *)cpu + off)) > 1)
++			return true;
++	return false;
++}
++
+ #endif /* __ANE_MEM_H__ */
+diff --git a/drivers/accel/ane/ane_t6021_rtclient_drm.c b/drivers/accel/ane/ane_t6021_rtclient_drm.c
+--- a/drivers/accel/ane/ane_t6021_rtclient_drm.c
++++ b/drivers/accel/ane/ane_t6021_rtclient_drm.c
+@@ -209,7 +209,9 @@ ANE_T6021_KUNIT_VISIBLE int ane_t6021_bo_publish(struc
+ 	return ret;
+ }
+ 
+-/* The smallest parked io BO that holds SIZE bytes, or NULL. */
++/* The smallest parked io BO that holds SIZE bytes and whose pages no former
++ * client still holds, or NULL.
++ */
+ static struct ane_t6021_bo *ane_t6021_bo_pool_take(size_t size)
+ {
+ 	struct ane_t6021_bo *bo, *best = NULL;
+@@ -219,7 +221,8 @@ static struct ane_t6021_bo *ane_t6021_bo_pool_take(siz
+ 	spin_lock(&ane_t6021_bo_pool_lock);
+ 	list_for_each_entry(bo, &ane_t6021_bo_pool, node) {
+ 		if (bo->alloc_size >= PAGE_ALIGN(size) &&
+-		    (!best || bo->alloc_size < best->alloc_size))
++		    (!best || bo->alloc_size < best->alloc_size) &&
++		    !ane_mem_held(bo->cpu, bo->alloc_size))
+ 			best = bo;
+ 	}
+ 	if (best)
+diff --git a/drivers/gpu/drm/aurora/queue.rs b/drivers/gpu/drm/aurora/queue.rs
+--- a/drivers/gpu/drm/aurora/queue.rs
++++ b/drivers/gpu/drm/aurora/queue.rs
+@@ -9661,6 +9661,14 @@ fn compute_wait_ms(compute_timeout_ms: u32) -> u32 {
+ fn compute_wait_ms(compute_timeout_ms: u32) -> u32 {
+     let base = crate::module_parameters::hang_timeout_ms.value().clamp(500, 60_000);
+     if compute_timeout_ms != 0 { compute_timeout_ms.clamp(500, 60_000) } else { base }
++}
++
++/// How long a Classic compute command may run without progress. A client can ask for more than
++/// the driver's own limit, never for less: past this limit the whole GPU stops until a restart,
++/// for every client. The firmware ends just the one job, after 3 to 3.2 seconds
++/// (`populate_classic_bundle()`, 0x09c8 and 0x09cc), and must get the chance to do so first.
++fn classic_compute_limit_ms(compute_timeout_ms: u32) -> u32 {
++    compute_wait_ms(compute_timeout_ms).max(compute_wait_ms(0))
+ }
+ 
+ enum ClassicComputeOutcome {
+@@ -9803,7 +9811,7 @@ impl Queue {
+         let mut hold =
+             QidHold { fw: fw.clone(), vm: vm.clone(), qid, claim: Some(qid_claim), lease: None };
+         let classic_compute = if spec.is_classic() {
+-            let timeout_ms = compute_wait_ms(compute_timeout_ms);
++            let timeout_ms = classic_compute_limit_ms(compute_timeout_ms);
+             let owner = ComputeOwner::new(timeout_ms)?;
+             let lease = vm.lease_classic_compute(&fw, qid, usage, timeout_ms)?;
+             hold.lease = Some(lease.clone());
+diff --git a/drivers/media/platform/apple/avd/avd-hevc-test.c b/drivers/media/platform/apple/avd/avd-hevc-test.c
+--- a/drivers/media/platform/apple/avd/avd-hevc-test.c
++++ b/drivers/media/platform/apple/avd/avd-hevc-test.c
+@@ -451,6 +451,7 @@ static void avd_hevc_weights_test(struct kunit *test)
+ 	KUNIT_ASSERT_NOT_NULL(test, sl);
+ 
+ 	avd_hevc_test_sps(&sps);
++	decode->num_active_dpb_entries = 1;
+ 	sl->slice_type = c->type;
+ 	sl->bit_size = 100 * 8;
+ 	sl->pred_weight_table.luma_log2_weight_denom = c->luma;
+diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platform/apple/avd/avd-hevc.c
+--- a/drivers/media/platform/apple/avd/avd-hevc.c
++++ b/drivers/media/platform/apple/avd/avd-hevc.c
+@@ -73,6 +73,10 @@ struct avd_hevc_run {
+ 
+ 	int num_entry_point_offsets;
+ 	int num_slices;
++	/* No slice predicts from another picture; see avd_hevc_pic_is_intra(). */
++	bool intra;
++	/* A P or B slice of this picture was already built. */
++	bool inter_seen;
+ 
+ 	struct run_addr {
+ 		dma_addr_t mv_color;
+@@ -127,6 +131,34 @@ struct avd_hevc_ctx {
+ 	} scratch;
+ };
+ 
++/*
++ * The reference table is loaded with the picture header, for the slices of
++ * the whole picture: an I slice can come first in a picture whose later
++ * slices are P or B.
++ */
++static bool avd_hevc_pic_is_intra(const struct v4l2_ctrl_hevc_slice_params *sl,
++				  int num_slices)
++{
++	for (int i = 0; i < num_slices; i++)
++		if (sl[i].slice_type != V4L2_HEVC_SLICE_TYPE_I)
++			return false;
++	return true;
++}
++
++/*
++ * The header loads the first num_active_dpb_entries reference slots. The VP
++ * must not be sent to any other: they hold what an earlier job left, or
++ * nothing, and it then waits for a picture that never comes. Clients mark a
++ * reference they do not have with an index past the DPB; predict from the
++ * first reference then. avd_hevc_check_slices() has refused P and B slices of
++ * a picture without references.
++ */
++static u8 avd_hevc_ref_slot(const struct v4l2_ctrl_hevc_decode_params *decode,
++			    u8 idx)
++{
++	return idx < decode->num_active_dpb_entries ? idx : 0;
++}
++
+ static void stream_refs(struct avd_ctx *ctx, struct avd_hevc_run *run)
+ {
+ 	const struct v4l2_ctrl_hevc_decode_params *decode = run->decode;
+@@ -329,7 +361,7 @@ static void set_header(struct avd_ctx *ctx, struct avd
+ 	u32 dma_config = avd->variant->quirks & AVD_QUIRK_HEVC_V5_HEADER ?
+ 			 HEVC_DMA_CONFIG : 0;
+ 
+-	bool is_intra = run->sl[0].slice_type == V4L2_HEVC_SLICE_TYPE_I;
++	bool is_intra = run->intra;
+ 
+ 	push(AVD_OP_HDR | AVD_OP_HDR_FLAG_DECOMP(ctx->decomp) |
+ 		     AVD_OP_HDR_FLAG_INTRA(is_intra) | AVD_OP_HDR_CONST |
+@@ -549,6 +581,7 @@ static void stream_slice_dqtblk(struct avd_ctx *ctx, s
+ static void stream_slice_dqtblk(struct avd_ctx *ctx, struct avd_hevc_run *run,
+ 				const struct v4l2_ctrl_hevc_slice_params *sl)
+ {
++	const struct v4l2_ctrl_hevc_decode_params *decode = run->decode;
+ 	const struct v4l2_ctrl_hevc_pps *pps = run->pps;
+ 	const struct v4l2_ctrl_hevc_sps *sps = run->sps;
+ 
+@@ -599,27 +632,27 @@ static void stream_slice_dqtblk(struct avd_ctx *ctx, s
+ 		for (int i = 0; i < sl->num_ref_idx_l0_active_minus1 + 1; i++)
+ 			push(AVD_OP_REF | AVD_OP_REF_LIST_IDX(0) |
+ 				     AVD_OP_REF_LOOP_IDX(i) |
+-				     AVD_OP_REF_DBP_IDX(sl->ref_idx_l0[i]),
++				     AVD_OP_REF_DBP_IDX(avd_hevc_ref_slot(
++					     decode, sl->ref_idx_l0[i])),
+ 			     "reference_frames_l0");
+ 		if (sl->slice_type == V4L2_HEVC_SLICE_TYPE_B)
+ 			for (int i = 0;
+ 			     i < sl->num_ref_idx_l1_active_minus1 + 1; i++)
+ 				push(AVD_OP_REF | AVD_OP_REF_LIST_IDX(1) |
+ 					     AVD_OP_REF_LOOP_IDX(i) |
+-					     AVD_OP_REF_DBP_IDX(
+-						     sl->ref_idx_l1[i]),
++					     AVD_OP_REF_DBP_IDX(avd_hevc_ref_slot(
++						     decode, sl->ref_idx_l1[i])),
+ 				     "reference_frames_l1");
+ 
+ 		stream_weights(ctx, run, sl);
+ 	}
+ }
+ static void stream_slice_mv(struct avd_ctx *ctx, struct avd_hevc_run *run,
+-			    const struct v4l2_ctrl_hevc_slice_params *sl,
+-			    bool is_first)
++			    const struct v4l2_ctrl_hevc_slice_params *sl)
+ {
+ 	const struct v4l2_ctrl_hevc_decode_params *decode = run->decode;
+ 	struct avd_decoded_buffer *dst, *ref;
+-	bool ref_valid, col_in_dpb;
++	bool ref_valid, col_in_dpb, is_first;
+ 	const u8 *ref_list;
+ 	u8 col;
+ 
+@@ -630,6 +663,12 @@ static void stream_slice_mv(struct avd_ctx *ctx, struc
+ 		     "slc_a8c_cmd_ref_type");
+ 		return;
+ 	}
++	/*
++	 * Every P and B slice of a picture has the same collocated picture. Its
++	 * address goes with the first of them, which need not be slice 0.
++	 */
++	is_first = !run->inter_seen;
++	run->inter_seen = true;
+ 	/* bidirectional prediction */
+ 
+ 	ref_list = sl->slice_type == V4L2_HEVC_SLICE_TYPE_P ? sl->ref_idx_l0 :
+@@ -643,7 +682,7 @@ static void stream_slice_mv(struct avd_ctx *ctx, struc
+ 	 * DPB (0xff); there is no collocated picture to take MVs from then.
+ 	 */
+ 	col = ref_list[sl->collocated_ref_idx];
+-	col_in_dpb = col < ARRAY_SIZE(decode->dpb);
++	col_in_dpb = col < decode->num_active_dpb_entries;
+ 	ref = col_in_dpb ?
+ 		avd_get_ref_buf(ctx, &dst->base.vb, decode->dpb[col].timestamp) :
+ 		dst;
+@@ -757,7 +796,7 @@ static int submit_slice_segment(struct avd_ctx *ctx, s
+ 	}
+ 
+ 	if (coded_flags & NEW_SLICE)
+-		stream_slice_mv(ctx, run, sl, first_slice);
++		stream_slice_mv(ctx, run, sl);
+ 
+ 	/* current tile block / boundary ?? */
+ 	/* Unlike entropy, motion vector window resets every time */
+@@ -1046,10 +1085,9 @@ static int stream_slices(struct avd_ctx *ctx, struct a
+ 	return 0;
+ }
+ 
+-static void update_dec_buf_info(struct avd_decoded_buffer *buf,
+-				const struct v4l2_ctrl_hevc_slice_params *sl)
++static void update_dec_buf_info(struct avd_decoded_buffer *buf, bool intra)
+ {
+-	buf->hevc.is_intra = sl->slice_type == V4L2_HEVC_SLICE_TYPE_I;
++	buf->hevc.is_intra = intra;
+ }
+ 
+ static void avd_hevc_adjust_decoded_fmt(struct avd_ctx *ctx,
+@@ -1149,10 +1187,10 @@ EXPORT_SYMBOL_IF_KUNIT(avd_hevc_check_tiles);
+ 
+ /*
+  * Check what the slice builder takes from the slice parameters before it
+- * uses them: the slice address must be a CTB of the picture, the collocated
+- * reference must be an entry of its reference list (H.265 7.4.7.1), and
+- * every slice segment's data must lie in the payload. The
+- * segment layout is the one stream_slices() programs.
++ * uses them: the slice address must be a CTB of the picture, a P or B slice
++ * needs a picture with references, the collocated reference must be an entry
++ * of its reference list (H.265 7.4.7.1), and every slice segment's data must
++ * lie in the payload. The segment layout is the one stream_slices() programs.
+  * avd_hevc_check_sps_geometry() must have accepted the SPS.
+  */
+ VISIBLE_IF_KUNIT int
+@@ -1187,6 +1225,9 @@ avd_hevc_check_slices(const struct v4l2_ctrl_hevc_sps 
+ 			u8 last = l0 ? sl->num_ref_idx_l0_active_minus1 :
+ 				       sl->num_ref_idx_l1_active_minus1;
+ 
++			/* The header cannot encode an empty reference table. */
++			if (!decode->num_active_dpb_entries)
++				return -EINVAL;
+ 			if (sl->collocated_ref_idx >= ARRAY_SIZE(sl->ref_idx_l0))
+ 				return -EINVAL;
+ 			if ((sl->flags &
+@@ -1851,7 +1892,8 @@ static int avd_hevc_run(struct avd_ctx *ctx)
+ 	if (ret)
+ 		goto complete;
+ 	dst = vb2_to_avd_decoded_buf(&run.base.bufs.dst->vb2_buf);
+-	update_dec_buf_info(dst, &run.sl[0]);
++	run.intra = avd_hevc_pic_is_intra(run.sl, run.num_slices);
++	update_dec_buf_info(dst, run.intra);
+ 
+ 	ret = avd_hevc_pick_bank(ctx, dst);
+ 	if (ret)
+@@ -2077,7 +2119,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+ static int avd_hevc_t6040_fill_slice(struct avd_ctx *ctx,
+ 				     struct avd_hevc_run *run,
+ 				     const struct v4l2_ctrl_hevc_slice_params *sl,
+-				     bool is_first, u8 *dst_sl)
++				     u8 *dst_sl)
+ {
+ 	const struct v4l2_ctrl_hevc_decode_params *decode = run->decode;
+ 	const struct v4l2_ctrl_hevc_pps *pps = run->pps;
+@@ -2085,6 +2127,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+ 	struct avd_decoded_buffer *dst, *ref;
+ 	u32 qp, dblk, sl_ref;
+ 	unsigned int ref_pos = 0;
++	bool is_first;
+ 
+ 	qp = AVD_OP_QP |
+ 	     AVD_OP_QP_VAL(pps->init_qp_minus26 + 26 + sl->slice_qp_delta) |
+@@ -2129,6 +2172,9 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+ 				   AVD_OP_SL_REF | AVD_OP_SL_REF_SLICE_I(1));
+ 		return 0;
+ 	}
++	/* See stream_slice_mv(): the first P or B slice, not slice 0. */
++	is_first = !run->inter_seen;
++	run->inter_seen = true;
+ 
+ 	for (int i = 0; i < sl->num_ref_idx_l0_active_minus1 + 1; i++) {
+ 		if (ref_pos >= 30)
+@@ -2136,7 +2182,8 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+ 		avd_t6040_put_le32(dst_sl, 0x08 + ref_pos++ * 4,
+ 				   AVD_OP_REF | AVD_OP_REF_LIST_IDX(0) |
+ 				   AVD_OP_REF_LOOP_IDX(i) |
+-				   AVD_OP_REF_DBP_IDX(sl->ref_idx_l0[i]));
++				   AVD_OP_REF_DBP_IDX(avd_hevc_ref_slot(
++					   decode, sl->ref_idx_l0[i])));
+ 	}
+ 	if (sl->slice_type == V4L2_HEVC_SLICE_TYPE_B) {
+ 		for (int i = 0; i < sl->num_ref_idx_l1_active_minus1 + 1; i++) {
+@@ -2145,7 +2192,8 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+ 			avd_t6040_put_le32(dst_sl, 0x08 + ref_pos++ * 4,
+ 					   AVD_OP_REF | AVD_OP_REF_LIST_IDX(1) |
+ 					   AVD_OP_REF_LOOP_IDX(i) |
+-					   AVD_OP_REF_DBP_IDX(sl->ref_idx_l1[i]));
++					   AVD_OP_REF_DBP_IDX(avd_hevc_ref_slot(
++						   decode, sl->ref_idx_l1[i])));
+ 		}
+ 	}
+ 
+@@ -2162,7 +2210,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+ 			(sl->flags & V4L2_HEVC_SLICE_PARAMS_FLAG_COLLOCATED_FROM_L0 ?
+ 			 sl->ref_idx_l0 : sl->ref_idx_l1);
+ 		u8 col = ref_list[sl->collocated_ref_idx];
+-		bool col_in_dpb = col < ARRAY_SIZE(decode->dpb);
++		bool col_in_dpb = col < decode->num_active_dpb_entries;
+ 		bool tmvp = !!(sl->flags & V4L2_HEVC_SLICE_PARAMS_FLAG_SLICE_TEMPORAL_MVP_ENABLED);
+ 		bool dep_sl = !!(sl->flags &
+ 				 V4L2_HEVC_SLICE_PARAMS_FLAG_DEPENDENT_SLICE_SEGMENT);
+@@ -2269,7 +2317,8 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx,
+ 		return -EINVAL;
+ 
+ 	dst = vb2_to_avd_decoded_buf(&run.base.bufs.dst->vb2_buf);
+-	update_dec_buf_info(dst, &run.sl[0]);
++	run.intra = avd_hevc_pic_is_intra(run.sl, run.num_slices);
++	update_dec_buf_info(dst, run.intra);
+ 
+ 	ret = avd_hevc_pick_bank(ctx, dst);
+ 	if (ret)
+@@ -2292,7 +2341,7 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx,
+ 	log2_ctb = sps->log2_min_luma_coding_block_size_minus3 +
+ 		   sps->log2_diff_max_min_luma_coding_block_size;
+ 	avd_hevc_pic_in_ctbs(sps, &pic_in_ctbs_width, &pic_in_ctbs_height);
+-	is_intra = run.sl[0].slice_type == V4L2_HEVC_SLICE_TYPE_I;
++	is_intra = run.intra;
+ 
+ 	avd_t6040_put_le32(fp, AVD_T6040_FP_CODEC, AVD_T6040_CODEC_HEVC);
+ 	avd_t6040_put_le32(fp, AVD_T6040_FP_FRAME_NUM, f->frame_num);
+@@ -2455,7 +2504,7 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx,
+ 		    run.num_entry_point_offsets)
+ 			return -EINVAL;
+ 
+-		ret = avd_hevc_t6040_fill_slice(ctx, &run, sl, s == 0, dst_sl);
++		ret = avd_hevc_t6040_fill_slice(ctx, &run, sl, dst_sl);
+ 		if (ret)
+ 			return ret;
+ 
+diff --git a/drivers/media/platform/apple/avd/avd-queue-internal.h b/drivers/media/platform/apple/avd/avd-queue-internal.h
+--- a/drivers/media/platform/apple/avd/avd-queue-internal.h
++++ b/drivers/media/platform/apple/avd/avd-queue-internal.h
+@@ -39,6 +39,7 @@ static inline int avd_slot_reserve(struct avd_frame *f
+ 	f->vp_done = false;
+ 	f->vp_retired = false;
+ 	f->skip_vp_done = false;
++	f->refused = false;
+ 	f->dst_fence = NULL;
+ 	f->prog_words = 0;
+ 	f->codec_priv = NULL;
+diff --git a/drivers/media/platform/apple/avd/avd-queue.c b/drivers/media/platform/apple/avd/avd-queue.c
+--- a/drivers/media/platform/apple/avd/avd-queue.c
++++ b/drivers/media/platform/apple/avd/avd-queue.c
+@@ -254,9 +254,14 @@ static void avd_retire(struct avd_dev *avd)
+ 			spin_unlock_irqrestore(&avd->queue_lock, flags);
+ 			ctx = f->ctx;
+ 			state = f->status ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE;
++			/*
++			 * A damaged picture that the codec refuses costs only
++			 * itself. A failure of the decoder stops the stream.
++			 */
+ 			if (!f->status && !f->scheduler_held) {
+ 				ctx->hw_errors = 0;
+-			} else if (f->status && ++ctx->hw_errors >= AVD_CTX_MAX_HW_ERRORS &&
++			} else if (f->status && !f->refused &&
++				   ++ctx->hw_errors >= AVD_CTX_MAX_HW_ERRORS &&
+ 				   !ctx->broken) {
+ 				ctx->broken = true;
+ 				dev_err(avd->dev, "stream stopped after %u failed frames; restart streaming to retry\n",
+@@ -836,6 +841,7 @@ static void avd_queue_submit_work(struct work_struct *
+  fail:
+ 	/* Failed preparation still transfers its buffers before retirement. */
+ 	spin_lock_irqsave(&avd->queue_lock, flags);
++	f->refused = true;
+ 	f->status = ret;
+ 	f->state = AVD_FRAME_DONE;
+ 	spin_unlock_irqrestore(&avd->queue_lock, flags);
+diff --git a/drivers/media/platform/apple/avd/avd-queue.h b/drivers/media/platform/apple/avd/avd-queue.h
+--- a/drivers/media/platform/apple/avd/avd-queue.h
++++ b/drivers/media/platform/apple/avd/avd-queue.h
+@@ -63,6 +63,8 @@ struct avd_frame {
+ 	bool vp_retired;
+ 	/* Omit AVDQ_FLAG_VP_DONE when no other frame can overlap VP with PP. */
+ 	bool skip_vp_done;
++	/* Its preparation failed: the decoder never got this frame. */
++	bool refused;
+ 	/* VP to PP instruction FIFO for this frame (open backends). */
+ 	dma_addr_t fifo_iova;
+ 	/*
+diff --git a/drivers/media/platform/apple/avd/tests/dispatch-test.py b/drivers/media/platform/apple/avd/tests/dispatch-test.py
+--- a/drivers/media/platform/apple/avd/tests/dispatch-test.py
++++ b/drivers/media/platform/apple/avd/tests/dispatch-test.py
+@@ -685,7 +685,7 @@ int main(void) {
+  prepare_result=-EINVAL;m[0].src=&rejected;m[0].dst=&rejected_dst;submit(&c[0]);
+  assert(running==&c[0]&&!rejected.done&&!rejected_dst.done);avd_retire(&d);
+  assert(!running&&rejected.done&&!rejected_dst.done&&rejected_dst.is_held&&!d.inflight);
+- m[0].src=&rejected_last;submit(&c[0]);
++ m[0].src=&rejected_last;submit(&c[0]);avd_retire(&d);
+  assert(!running&&rejected_last.done&&rejected_dst.done&&!d.inflight);
+  c[0].broken=false;prepare_result=0;
+  /* PM failure and stopped-stream dispatch finish the current job once and complete request controls. */
+diff --git a/drivers/pci/controller/pcie-apple-core.c b/drivers/pci/controller/pcie-apple-core.c
+--- a/drivers/pci/controller/pcie-apple-core.c
++++ b/drivers/pci/controller/pcie-apple-core.c
+@@ -85,6 +85,8 @@ int apple_pcie_link_up_timeout = 500;
+ int apple_pcie_link_up_timeout = 500;
+ /* Fundamental resets of a conventional port whose endpoint does not train. */
+ #define LINK_RESET_RETRIES	2
++/* Streams that a PCIe-C DART translates: DART_PCIEC_STREAMS there. */
++#define APPLE_PCIEC_DART_STREAMS	64
+ module_param_named(link_up_timeout, apple_pcie_link_up_timeout, int, 0644);
+ MODULE_PARM_DESC(link_up_timeout, "PCIe link training timeout in milliseconds");
+ 
+@@ -312,7 +314,7 @@ static const struct hw_info t8132_pciec_hw = {
+  * DART tunables are T6050's with small value differences. Cold init therefore
+  * takes the T6050 path (no port reset sequence, RID2SID cleared only).
+  * RID2SID slots are allocated as on T6050, not indexed by SID: with
+- * iommu-map-mask 0xff a device behind the tunnel (e.g. 03:00.0, the
++ * iommu-map-mask 0x3f a device behind the tunnel (e.g. 03:00.0, the
+  * Studio Display's xHCI) shares SID 0 with 01:00.0, and an indexed slot
+  * then fails its enable with -EBUSY.
+  */
+@@ -4698,6 +4700,16 @@ static int apple_pcie_enable_device(struct pci_host_br
+ 
+ 	of_node_put(iommu_spec.np);
+ 	sid = iommu_spec.args[0];
++	/*
++	 * A tunneled function is not trusted. The DART translates streams 0 to
++	 * 63 of a PCIe-C port; the port's own ones above them (0xfd and 0xff)
++	 * bypass it. A function the DART has not taken gets no route at all.
++	 */
++	if (pcie->hw->tunneled && (sid >= APPLE_PCIEC_DART_STREAMS ||
++				   !device_iommu_mapped(&pdev->dev))) {
++		pci_err(pdev, "no DART translation for SID %#x, not enabling\n", sid);
++		return -ENODEV;
++	}
+ 	if (pcie->hw->adopt_link) {
+ 		bool enable_cg = false;
+ 

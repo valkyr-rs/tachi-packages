@@ -1,8 +1,7 @@
 Tachi: brcmfmac, keep Wi-Fi awake longer on the charger.
 
-On a quiet link (up to 50 packets a second) the driver lets the radio sleep
-20 ms after the last packet, and after three idle seconds 10 ms, with beacons
-skipped. A reply that takes longer finds the radio asleep and waits for the
+On a quiet link (up to 8 packets a second for three seconds) the driver lets
+the radio sleep 50 ms after the last packet. A reply that takes longer finds the radio asleep and waits for the
 router's next beacon, often about 100 ms away. The first requests of a web
 page and slow-paced online games fall into this. It saves battery, but the
 driver did the same on the charger.

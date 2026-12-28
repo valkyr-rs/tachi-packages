@@ -1,15 +1,15 @@
-Tachi: tell the kernel how fast the M4 and M4 Pro change their clock.
+Tachi: tell the kernel how fast the M4 Pro changes its clock.
 
 The CPU clock driver takes the time of a clock change from the device tree's
-clock-latency-ns. The M4 (T8132) and the M4 Pro's P cores (T6040) have none,
-so it assumes 4 ms, twice its timeout. schedutil adds half again, and then
+clock-latency-ns. The M4 Pro's P cores (T6040) have none (Aurora already gives
+the M4 its measured value), so it assumes 4 ms, twice its timeout. schedutil adds half again, and then
 drops every request within 6 ms of the last change. A 120 Hz frame lasts
 8.3 ms, so a burst of work could spend most of one at a low clock.
 
-Give every state of those tables the uniform 56 us bound that t604x.dtsi
+Give every state of the two P tables the uniform 56 us bound that t604x.dtsi
 already has on the E cores it shares with the M4 Max: the highest value of
 the M4 Max's P cores (T6041), where schedutil waits 84 us. It is not measured
-on these two chips. The OPP core only keeps the highest value of a table, and
+on this chip. The OPP core only keeps the highest value of a table, and
 a request that finds the cluster still busy is kept and written later. The
 2 ms timeout that catches a stuck change is separate and stays as it was.
 
