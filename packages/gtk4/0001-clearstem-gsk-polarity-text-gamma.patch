@@ -1,5 +1,5 @@
 diff --git a/gsk/gpu/gskgpucachedglyph.c b/gsk/gpu/gskgpucachedglyph.c
-index 223ff28..70c28be 100644
+index 223ff28..2be7320 100644
 --- a/gsk/gpu/gskgpucachedglyph.c
 +++ b/gsk/gpu/gskgpucachedglyph.c
 @@ -92,6 +92,7 @@ typedef struct
@@ -10,23 +10,45 @@ index 223ff28..70c28be 100644
  } DrawGlyph;
  
  static void
-@@ -110,7 +111,14 @@ draw_glyph (gpointer  data,
+@@ -109,9 +110,21 @@ draw_glyph (gpointer  data,
+ {
    DrawGlyph *dg = (DrawGlyph *) data;
    PangoRectangle ink_rect = { 0, };
++  gboolean is_hex_box;
  
 -  /* Draw glyph */
 +  /* Draw glyph.
-+   * For monochrome glyph masks, use CAIRO_OPERATOR_SOURCE on the freshly
-+   * cleared atlas tile so the GPU receives pure linear FreeType coverage
-+   * (avoiding double-correction if cairo-clearstem is active) and applies
-+   * Clearstem coverage correction once in gskgpucolorize.glsl.
++   * cairo-clearstem corrects glyphs drawn with OVER onto color surfaces. The
++   * atlas needs raw coverage, because gskgpucolorize.glsl corrects it once.
++   * ADD on the cleared tile gives that. SOURCE loses coverage on antialiased
++   * edges. Hex boxes overlap their own strokes and need OVER, so draw them
++   * into an alpha group, which is not corrected.
 +   */
-+  if (!dg->is_color)
-+    cairo_set_operator (cr, CAIRO_OPERATOR_SOURCE);
++  is_hex_box = !dg->is_color && (dg->glyph & PANGO_GLYPH_UNKNOWN_FLAG);
    cairo_set_source_rgba (cr, 1, 1, 1, 1);
++  if (is_hex_box)
++    cairo_push_group_with_content (cr, CAIRO_CONTENT_ALPHA);
++  else if (!dg->is_color)
++    cairo_set_operator (cr, CAIRO_OPERATOR_ADD);
  
    /* The pango code for drawing hex boxes uses the glyph width */
-@@ -152,6 +160,7 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+   if (dg->glyph & PANGO_GLYPH_UNKNOWN_FLAG)
+@@ -128,6 +141,14 @@ draw_glyph (gpointer  data,
+                                          }
+                                      } }
+                                  });
++
++  if (is_hex_box)
++    {
++      cairo_pattern_t *mask = cairo_pop_group (cr);
++
++      cairo_mask (cr, mask);
++      cairo_pattern_destroy (mask);
++    }
+ }
+ 
+ static void
+@@ -152,6 +173,7 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
                               GskGpuFrame            *frame,
                               PangoFont              *font,
                               PangoGlyph              glyph,
@@ -34,7 +56,7 @@ index 223ff28..70c28be 100644
                               GskGpuGlyphLookupFlags  flags,
                               float                   scale,
                               graphene_rect_t        *out_bounds,
-@@ -245,7 +254,8 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
+@@ -245,7 +267,8 @@ gsk_gpu_cached_glyph_lookup (GskGpuCache            *self,
                                  draw_glyph_print,
                                  g_memdup2 (&(DrawGlyph) {
                                    .font = g_object_ref (scaled_font),

@@ -2,13 +2,13 @@
 # newest commit of its source; scripts/sync-aurora-sources.py keeps it there.
 pkgname=uboot-aurora
 pkgver=2026.07.aurora15
-pkgrel=19.202612271652
+pkgrel=19.202612301110
 pkgdesc='Aurora common Apple Silicon U-Boot with Neo MTP handoff'
 arch=('aarch64')
 groups=('aurora-platform-apple-silicon')
 url='https://github.com/aurora-silicon/u-boot'
 license=('GPL-2.0-or-later')
-_commit=0f631747334afe2cdb69f533f6c41c5f628de190
+_commit=6167e0bc4f287a6c6cf803edf06354fce932cd69
 provides=("uboot-asahi=$pkgver")
 conflicts=('uboot-asahi' 'uboot-asahi-j700')
 replaces=('uboot-asahi-j700')

@@ -3,13 +3,13 @@
 
 # Tachi's GTK 4: Arch's recipe (packaging/packages/gtk4 at 1:4.24.2-1) without
 # its demos and documentation, plus Clearstem's patch (aurora-silicon/clearstem
-# at 3c700d18aac0), which mixes the soft edges of letters as light on the
+# at 05fc0120d615), which mixes the soft edges of letters as light on the
 # graphics chip. Same name, so [tachi], above Arch's repositories, supplies it;
 # gtk-update-icon-cache still comes from Arch. Nothing changes until the
 # settings in Tachi's clearstem package are there.
 pkgname=gtk4
 pkgver=4.24.2
-pkgrel=1.1
+pkgrel=1.2
 epoch=1
 _commit=2938ffc815387baf7c7894dfe6e345fa35761eaf # tag 4.24.2
 pkgdesc="GObject-based multi-platform GUI toolkit, with Clearstem's text blending"
@@ -89,7 +89,7 @@ source=(
 sha256sums=('SKIP'
             'a5074ffc057a3041a4f851b4b4674cfc21f3cb9cc90c5414c3e91816a5d205e9'
             '92d08db5aa30bda276bc3d718e7ff9dd01dc40dcab45b359182dcc290054e24e'
-            '066803194a63cdeb4b165960b6def9183b23daecfce276594945525a4c532fb5')
+            '068776e0b249800e068cc6e903cd7c7cbc79463e876883994b6041655ea9fbce')
 
 prepare() {
   cd gtk

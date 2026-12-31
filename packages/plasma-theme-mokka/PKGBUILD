@@ -1,12 +1,12 @@
 # Mokka: Garuda Linux's Plasma style (pop-ups, menus, tooltips), by FGD for
 # Garuda Linux, based on Utterly-Round. CC BY-SA 4.0: free to share and
 # adapt with credit, and changes shared under the same licence.
-# From Garuda's garuda-mokka settings, as of commit 4986d764:
+# From Garuda's garuda-mokka settings, as of commit e9293110:
 # https://gitlab.com/garuda-linux/themes-and-settings/settings/garuda-mokka
 # Tachi's own Plasma style falls back to it for everything Tachi doesn't
 # draw itself (Tachi keeps its own top bar and dock).
 pkgname=plasma-theme-mokka
-pkgver=2.0.10
+pkgver=2.0.11
 pkgrel=1
 pkgdesc="Garuda Linux's Mokka Plasma style, by FGD"
 arch=('any')
@@ -14,10 +14,10 @@ license=('CC-BY-SA-4.0')
 url='https://gitlab.com/garuda-linux/themes-and-settings/settings/garuda-mokka'
 depends=('plasma-workspace')
 source=('garuda-mokka-plasma-style.tar.gz')
-sha256sums=('5ea8e8c835f10cdde97ecf62e902c67127b4793e2eb61adc5f6d4a94325ff33c')
+sha256sums=('49fa79e8c02f1910d9d61765e987f13335161d9fcca2dae467c6aed4cad6690b')
 
 package() {
-  local from="garuda-mokka-4986d764d3c887aa98b89f385790277f73516798-4986d764d3c887aa98b89f385790277f73516798-usr-share-plasma-desktoptheme-Mokka/usr/share/plasma/desktoptheme/Mokka"
+  local from="garuda-mokka-e92931105ac9a4723edc80d3c0f0d455f5cc21f3-usr-share-plasma-desktoptheme-Mokka/usr/share/plasma/desktoptheme/Mokka"
   local to="$pkgdir/usr/share/plasma/desktoptheme/Mokka"
   install -d "$to"
   cp -a "$from"/. "$to"/
@@ -29,5 +29,5 @@ package() {
   mv "$to/LICENSE/CC BY-SA 4.0 EN.md" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.md"
   rmdir "$to/LICENSE"
   printf '%s\n' "Mokka Plasma style by FGD for Garuda Linux, based on Utterly-Round." \
-    "Source: $url (commit 4986d764)" > "$pkgdir/usr/share/licenses/$pkgname/CREDITS"
+    "Source: $url (commit e9293110)" > "$pkgdir/usr/share/licenses/$pkgname/CREDITS"
 }

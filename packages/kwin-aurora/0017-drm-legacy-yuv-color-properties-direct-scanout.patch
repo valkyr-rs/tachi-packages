@@ -1,6 +1,6 @@
-From 158f590dc55ef517af2dbb62c809086ee8172e59 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: AxxzyWasTaken <axxzytte@gmail.com>
-Date: Sat, 26 Dec 2026 19:55:29 +0000
+Date: Tue, 29 Dec 2026 02:06:21 +0000
 Subject: [PATCH] backends/drm: support Apple DCP legacy YCbCr plane color
  offload
 
@@ -13,12 +13,13 @@ reject every YCbCr buffer before reaching the existing legacy
 COLOR_ENCODING / COLOR_RANGE commit path.
 
 Add DrmPlane::supportsLegacyYuvOffload(), scoped to the "apple" DRM
-driver so non-Apple GPUs are unaffected, validating in O(1) without
-allocations that:
+driver's internal panel so non-Apple GPUs and external Apple DCP
+displays are unaffected, validating in O(1) without allocations that:
 - the plane supports the requested COLOR_ENCODING and COLOR_RANGE enums;
-- the output is in PreferEfficiency SDR mode without shadow buffer,
-  ICC profile, active HDR, active EDR headroom, SDR gamut widening, or
-  software brightness dimming;
+- the output is internal, in PreferEfficiency SDR mode without shadow
+  buffer, ICC profile, active HDR, active EDR headroom, SDR gamut
+  widening, or software brightness dimming (non-CTM Night Light /
+  dimming sets needsShadowBuffer() in tryKmsColorOffloading());
 - the source is SDR (gamma22, sRGB, or BT.1886) with primaries matching
   the hardware YCbCr colorspace programmed by appledrm, while CRTC CTM
   applies Night Light / ambient white point post-blending.
@@ -27,14 +28,14 @@ Note: appledrm tags YCbCr planes as DCP_COLORSPACE_{BT601,BT709,BT2020}
 with DCP_XFER_FUNC_{BT601,BT1886} while RGB planes use Display P3 /
 sRGB. Accepting gamma22/sRGB/BT1886 SDR sources under PreferEfficiency
 is a deliberate power tradeoff (matching tryKmsColorOffloading's
-non-linear Night Light fallback); PreferAccuracy rejects it and forces
-shader composition.
+non-linear Night Light fallback); non-PreferEfficiency modes reject it
+and force shader composition.
 ---
  src/backends/drm/drm_egl_layer.cpp |   2 +-
  src/backends/drm/drm_pipeline.cpp  |   2 +
- src/backends/drm/drm_plane.cpp     | 117 +++++++++++++++++++++++++++++
+ src/backends/drm/drm_plane.cpp     | 123 +++++++++++++++++++++++++++++
  src/backends/drm/drm_plane.h       |   2 +
- 4 files changed, 122 insertions(+), 1 deletion(-)
+ 4 files changed, 128 insertions(+), 1 deletion(-)
 
 diff --git a/src/backends/drm/drm_egl_layer.cpp b/src/backends/drm/drm_egl_layer.cpp
 index f7c02b7..a189f89 100644
@@ -63,7 +64,7 @@ index 3a69f8d..b158962 100644
          const auto it = std::ranges::find_if(colorPipelines, [&](DrmColorOp *pipeline) {
              return pipeline->colorOp()->matchPipeline(commit, layer->colorPipeline());
 diff --git a/src/backends/drm/drm_plane.cpp b/src/backends/drm/drm_plane.cpp
-index ca2104a..6eaf798 100644
+index ca2104a..d6697f5 100644
 --- a/src/backends/drm/drm_plane.cpp
 +++ b/src/backends/drm/drm_plane.cpp
 @@ -12,12 +12,15 @@
@@ -82,7 +83,7 @@ index ca2104a..6eaf798 100644
  #include <drm_fourcc.h>
  #include <ranges>
  #include <span>
-@@ -309,6 +312,120 @@ QList<DrmColorOp *> DrmPlane::colorPipelines() const
+@@ -309,6 +312,126 @@ QList<DrmColorOp *> DrmPlane::colorPipelines() const
      return m_colorPipelines;
  }
  
@@ -116,8 +117,14 @@ index ca2104a..6eaf798 100644
 +    }
 +
 +    if (!output
++        // Restrict to the internal panel: some external Apple DCP displays
++        // advertise NV12/P010 and pass atomic TEST_ONLY while firmware rejects
++        // YCbCr frames on presentation.
++        || !output->isInternal()
++        // When Night Light, ambient white point, or software dimming cannot be
++        // offloaded to CRTC CTM, tryKmsColorOffloading() sets needsShadowBuffer().
 +        || output->needsShadowBuffer()
-+        || output->colorPowerTradeoff() == BackendOutput::ColorPowerTradeoff::PreferAccuracy
++        || output->colorPowerTradeoff() != BackendOutput::ColorPowerTradeoff::PreferEfficiency
 +        || colorPipeline.isValid()
 +        || !source
 +        || source->yuvCoefficients() == YUVMatrixCoefficients::Identity) {
