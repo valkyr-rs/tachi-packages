@@ -1,0 +1,294 @@
+Fixes in Aurora's 7.4.0-aurora28 and aurora29 releases that main still lacks
+
+Taken from release/7.4-jan1-20270101 (9a13b0f009c1), without their tests. The
+release's other additions are in main already, some under another name.
+
+Fixes:
+  e2f592c0a0c5 arm64: dts: apple: t6050-j714s: describe the HDMI port again
+  b79011b1b0   drm/apple: dcp: go on without a disabled fixed PHY when there are Type-C routes
+  1ae37fc8a4   drm/apple: dcp: do not report a disabled HDMI PHY as an error
+  29be44dbe6   drm/apple: stop an old Type-C reconnect when DPMS drops the link
+
+Base: aurora-silicon/linux 3b2555f6e93268f9f5d7de8a347224ef9b935985
+plus Tachi's patches before this one. Drop each fix when it reaches main.
+Not yet run on hardware.
+
+diff --git a/arch/arm64/boot/dts/apple/t6050-j714s.dts b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+index e7f7f69e60..01e6ae7d02 100644
+--- a/arch/arm64/boot/dts/apple/t6050-j714s.dts
++++ b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+@@ -269,10 +269,13 @@
+ /*
+  * The SMC pcIO outputs this board drives, as pKW8('pcIO', lo, hi) templates written
+  * (hi << 32) | lo with the level in the low bits. The AFE reset above uses gp1c.
+- *   0 sd_pwr_en (0x0, 0x190000): ADT pcie-sdreader function-sd_pwr_en
++ *   0 sd_pwr_en      (0x0, 0x190000):      ADT pcie-sdreader function-sd_pwr_en
++ *   1 dp2hdmi_pwr_en (0x0, 0x1a0000):      ADT dp2hdmi-gpio0, the HDMI converter's power
++ *   2 hdmi_pwr_en    (0x800000, 0xf0000):  enables (t6050-atc3-hdmi.dtsi)
+  */
+ &smc_pcio {
+-	apple,output-commands = /bits/ 64 <0x0019000000000000>;
++	apple,output-commands = /bits/ 64 <0x0019000000000000 0x001a000000000000
++					   0x000f000000800000>;
+ };
+ 
+ / {
+@@ -432,9 +435,12 @@
+ #include "t6050-atc0-enable.dtsi"
+ #include "t6050-macbook-pro-14-rx-top.dtsi"
+ 
+-/* The routers' LSTX pins: 77 (acio0), 79 (acio1) and 81 (acio2) */
++/*
++ * Free for their owners: 14 is the HDMI converter's hotplug (15, its force-dpfu, stays reserved),
++ * and 77 (acio0), 79 (acio1) and 81 (acio2) are the routers' LSTX pins.
++ */
+ &pinctrl_aop {
+-	gpio-reserved-ranges = <0 77>, <78 1>, <80 1>, <82 3>;
++	gpio-reserved-ranges = <0 14>, <15 62>, <78 1>, <80 1>, <82 3>;
+ };
+ 
+ /*
+@@ -629,22 +635,33 @@
+ /* The GPU and the internal panel, for the boot loader's handoff */
+ #include "t6050-j714s-gpu-panel.dtsi"
+ 
++/*
++ * The HDMI port (ATC3, dcpext0's fixed output). Its converter's power enables are pcIO outputs
++ * 2 (hdmi_pwr_en) and 1 (dp2hdmi_pwr_en) above. dcpext0 also drives this board's Type-C routes,
++ * so the node below lists the fixed PHY and crossbar output first and the routes' after them
++ * (a hybrid pipeline).
++ */
++#define T6050_HDMI_PWREN_LINE		2
++#define T6050_DP2HDMI_PWREN_LINE	1
++#include "t6050-atc3-hdmi.dtsi"
++
+ /*
+  * dcpext0's Type-C routes, on all three ports. Before the other engines' (below), whose PD
+  * controller endpoints follow these.
+  */
+ &dcpext0 {
+-	apple,connector-type = "USB-C";
+ 	apple,dptx-die = <0>;
+ 	apple,typec-dptx-phys = <2 1 0>;
+ 	apple,typec-mux-indices = <0 0 0>;
+-	phys = <&atc2_phy 6>, <&atc1_phy 6>, <&atc0_phy 6>;
+-	phy-names = "typec0", "typec1", "typec2";
+-	mux-controls = <&atc2_xbar 0>, <&atc2_xbar 1>, <&atc2_xbar 2>, <&atc2_xbar 3>,
++	phys = <&atc3_phy>, <&atc2_phy 6>, <&atc1_phy 6>, <&atc0_phy 6>;
++	phy-names = "dp-phy", "typec0", "typec1", "typec2";
++	mux-controls = <&atc3_dpxbar 0>,
++		       <&atc2_xbar 0>, <&atc2_xbar 1>, <&atc2_xbar 2>, <&atc2_xbar 3>,
+ 		       <&atc2_xbar 4>, <&atc1_dpxbar 0>, <&atc1_dpxbar 1>, <&atc1_dpxbar 2>,
+ 		       <&atc1_dpxbar 3>, <&atc1_dpxbar 4>, <&atc0_dpxbar 0>, <&atc0_dpxbar 1>,
+ 		       <&atc0_dpxbar 2>, <&atc0_dpxbar 3>, <&atc0_dpxbar 4>;
+-	mux-control-names = "typec0", "typec0-dpin0", "typec0-dpin1", "typec0-dpin2",
++	mux-control-names = "dp-xbar",
++			    "typec0", "typec0-dpin0", "typec0-dpin1", "typec0-dpin2",
+ 			    "typec0-dpin3", "typec1", "typec1-dpin0", "typec1-dpin1",
+ 			    "typec1-dpin2", "typec1-dpin3", "typec2", "typec2-dpin0",
+ 			    "typec2-dpin1", "typec2-dpin2", "typec2-dpin3";
+diff --git a/drivers/gpu/drm/apple/dcp-internal.h b/drivers/gpu/drm/apple/dcp-internal.h
+index 54f5e35d36..5e70e4fdad 100644
+--- a/drivers/gpu/drm/apple/dcp-internal.h
++++ b/drivers/gpu/drm/apple/dcp-internal.h
+@@ -2161,6 +2161,9 @@ struct apple_dcp {
+ 	} typec_late_answer;
+ 	/* The queued connect must not wake a CRTC turned off (hpd_mutex). */
+ 	bool typec_reconnect_recovery;
++	/* DPMS cancels the queued and running connects separately (hpd_mutex). */
++	bool typec_reconnect_parked;
++	bool typec_reconnect_cancelled;
+ 	/* hpd_mutex: what DRM reports for the external display, and when */
+ 	struct dcp_announce announce;
+ 	struct delayed_work announce_wq;
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index 3a8053fa55..566ab4f712 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -3434,6 +3434,8 @@ static bool dcp_connect_session_valid_locked(struct apple_dcp *dcp,
+ 	lockdep_assert_held(&dcp->hpd_mutex);
+ 	if (!session)
+ 		return true;
++	if (dcp->typec_reconnect_cancelled && current_work() == &dcp->typec_reconnect_wq.work)
++		return false;
+ 	return (!recovery || (dcp->typec_work_enabled &&
+ 			     !dcp->ext_idle_paused &&
+ 			     !READ_ONCE(dcp->typec_crtc_off) &&
+@@ -3466,6 +3468,8 @@ void dcp_queue_typec_reconnect_locked(struct apple_dcp *dcp, unsigned long delay
+ 		if (!dcp->typec_cable_connected)
+ 			return;
+ 		dcp->typec_reconnect_session = dcp_session_locked(dcp);
++		/* A new request cannot revive an older connect still in its wait. */
++		dcp->typec_reconnect_parked = false;
+ 	}
+ 	/* Each request owns its budget; retries re-arm the work directly. */
+ 	dcp->typec_reconnect_generation++;
+@@ -3840,6 +3844,7 @@ int dcp_dptx_connect_raw(struct apple_dcp *dcp, u32 port, bool *retryable,
+ {
+ 	/* T8122 dcpext: HPD only after the link wait, see dcp_ext_dptx_607() */
+ 	bool late_hpd = dcp_ext_dptx_607(dcp);
++	bool reconnect = session && current_work() == &dcp->typec_reconnect_wq.work;
+ 	bool t8132 = dcp_is_t8132_ext(dcp);
+ 	/*
+ 	 * On the 13.5 firmware line, a DP2HDMI output's converter holds HPD on
+@@ -4199,10 +4204,20 @@ int dcp_dptx_connect_raw(struct apple_dcp *dcp, u32 port, bool *retryable,
+ 
+ 	if (dcp->connector_type == DRM_MODE_CONNECTOR_DisplayPort || late_hpd ||
+ 	    (dp2hdmi_13_5 && dcp->rtkit_adopted)) {
++		/* Serialize this assertion with DPMS just like the pre-wait one. */
++		if (reconnect) {
++			mutex_lock(&dcp->hpd_mutex);
++			if (!dcp_connect_session_valid_locked(dcp, session, cable, recovery)) {
++				mutex_unlock(&dcp->hpd_mutex);
++				return -ESTALE;
++			}
++		}
+ 		dcp_dptx_gate_open(dcp);
+ 		dcp_dptx_gate_arm(dcp, port ? NULL : session);
+ 		ret = dptxport_set_hpd(dcp->dptxport[port].service, true);
+ 		dcp_dptx_gate_close(dcp);
++		if (reconnect)
++			mutex_unlock(&dcp->hpd_mutex);
+ 		if (ret && late_hpd)
+ 			dev_err(dcp->dev,
+ 				"dcp_dptx_connect: failed to assert HPD after the link wait: %d\n",
+@@ -4261,6 +4276,11 @@ int dcp_dptx_connect_raw(struct apple_dcp *dcp, u32 port, bool *retryable,
+ 
+ out_withdraw:
+ 	mutex_lock(&dcp->hpd_mutex);
++	/* DPMS can take the link between the wait's check and this lock. */
++	if (reconnect && dcp->typec_reconnect_cancelled) {
++		mutex_unlock(&dcp->hpd_mutex);
++		return -ESTALE;
++	}
+ 	/* Withdrawing is not gated: the release must go out. */
+ 	dcp_dptx_gate_open(dcp);
+ 	/*
+@@ -4941,6 +4961,10 @@ static void dcp_typec_reconnect_work(struct work_struct *work)
+ 		/* A newer request is queued; leave its deadline and budget alone. */
+ 		if (delayed_work_pending(&dcp->typec_reconnect_wq))
+ 			return;
++		if (dcp->typec_reconnect_parked)
++			return;
++		/* The same work item cannot be executing its previous request now. */
++		dcp->typec_reconnect_cancelled = false;
+ 		generation = dcp->typec_reconnect_generation;
+ 		session = dcp->typec_reconnect_session;
+ 		/* T6020 attaches inline. Its retries must not undo a later DPMS off. */
+@@ -4982,7 +5006,7 @@ static void dcp_typec_reconnect_work(struct work_struct *work)
+ 	 */
+ 	limit = dcp_t8132_ext_hw(dcp) ? 1 : DPTX_RECONNECT_RETRIES;
+ 	scoped_guard(mutex, &dcp->hpd_mutex) {
+-		if (generation != dcp->typec_reconnect_generation)
++		if (generation != dcp->typec_reconnect_generation || dcp->typec_reconnect_cancelled)
+ 			return;
+ 		tries = ++dcp->typec_reconnect_tries;
+ 		/* The last try starts no earlier than the time for late answers ends. */
+@@ -5626,8 +5650,19 @@ int dcp_dptx_connect_oob(struct platform_device *pdev, u32 port)
+ static void dcp_typec_crtc_turned_off(struct apple_dcp *dcp)
+ {
+ 	scoped_guard(mutex, &dcp->hpd_mutex) {
+-		if (dcp->typec_cable_connected)
++		if (dcp->typec_cable_connected) {
+ 			WRITE_ONCE(dcp->typec_crtc_off, true);
++			/*
++			 * Cancelling delayed work leaves a running connect in its
++			 * link wait. It must neither release the link of a later
++			 * power-on nor queue a retry that raises HPD while off.
++			 * Only a new run can clear this, not the wake itself.
++			 */
++			if (!dcp_typec_sessionless(dcp)) {
++				dcp->typec_reconnect_parked = true;
++				dcp->typec_reconnect_cancelled = true;
++			}
++		}
+ 	}
+ 	if (dcp->dptxep)
+ 		afk_late_replies_wake(dcp->dptxep);
+@@ -11116,24 +11151,32 @@ static bool dcp_fixed_phy_disabled(struct device *dev)
+ 	return disabled;
+ }
+ 
++/* A processor that also has Type-C routes can go on without its fixed output. */
++static bool dcp_fixed_output_optional(struct apple_dcp *dcp)
++{
++	return dcp->external_native || dcp_has_available_typec_routes(dcp->dev->of_node);
++}
++
+ /*
+  * A T6030 external processor's fixed (HDMI) output is optional. Its Type-C
+  * routes must register whatever happens to that output: every USB-C port
+  * lists them and waits for them, as the panel's DRM device waits for this
+  * processor. Keep deferring while the HDMI parts may still appear, then go
+- * on as a Type-C-only pipe. Elsewhere the error ends the probe, as before.
++ * on as a Type-C-only pipe. Elsewhere the error ends the probe, as before,
++ * unless the fixed output's PHY is disabled (dcp_fixed_phy_get()).
+  */
+ static int dcp_fixed_output_error(struct apple_dcp *dcp, int err, const char *what)
+ {
+-	if (!dcp->external_native)
++	if (!dcp_fixed_output_optional(dcp))
+ 		return err;
+ 	if (err == -EPROBE_DEFER) {
+ 		err = driver_deferred_probe_check_state(dcp->dev);
+ 		if (err == -EPROBE_DEFER)
+ 			return err;
+ 	}
+-	dev_err(dcp->dev, "HDMI output unusable (%s: %d); USB-C displays are not affected\n",
+-		what, err);
++	/* -ENODEV: the boot loader left the output off, which is no fault. */
++	dev_printk(err == -ENODEV ? KERN_INFO : KERN_ERR, dcp->dev,
++		   "HDMI output unusable (%s: %d); USB-C displays are not affected\n", what, err);
+ 	if (dcp->fixed_route_selected)
+ 		mux_control_deselect(dcp->fixed_xbar);
+ 	dcp->fixed_route_selected = false;
+@@ -11155,6 +11198,26 @@ static int dcp_fixed_output_error(struct apple_dcp *dcp, int err, const char *wh
+ 	return 0;
+ }
+ 
++static int dcp_fixed_phy_get(struct apple_dcp *dcp)
++{
++	int ret;
++
++	if (dcp_fixed_output_optional(dcp) && dcp_fixed_phy_disabled(dcp->dev))
++		return dcp_fixed_output_error(dcp, -ENODEV, "dp-phy");
++
++	dcp->phy = devm_phy_optional_get(dcp->dev, "dp-phy");
++	if (IS_ERR(dcp->phy) && dcp->external_native) {
++		ret = dcp_fixed_output_error(dcp, PTR_ERR(dcp->phy), "dp-phy");
++		if (ret)
++			return ret;
++	}
++	if (IS_ERR(dcp->phy)) {
++		dev_err(dcp->dev, "Failed to get dp-phy: %ld\n", PTR_ERR(dcp->phy));
++		return PTR_ERR(dcp->phy);
++	}
++	return 0;
++}
++
+ /*
+  * A T6030 external processor whose Type-C routes did not register: disable
+  * them in the device tree so that the ports stop waiting for them, and add
+@@ -12320,19 +12383,9 @@ static int dcp_platform_probe_pipe(struct platform_device *pdev)
+ 	if (dcp->external && fw_compat == DCP_FIRMWARE_V_27_0)
+ 		return dcp_ext272_probe(dcp);
+ 
+-	if (dcp->external_native && dcp_fixed_phy_disabled(dev))
+-		dcp->phy = ERR_PTR(-ENODEV);
+-	else
+-		dcp->phy = devm_phy_optional_get(dev, "dp-phy");
+-	if (IS_ERR(dcp->phy) && dcp->external_native) {
+-		ret = dcp_fixed_output_error(dcp, PTR_ERR(dcp->phy), "dp-phy");
+-		if (ret)
+-			return ret;
+-	}
+-	if (IS_ERR(dcp->phy)) {
+-		dev_err(dev, "Failed to get dp-phy: %ld\n", PTR_ERR(dcp->phy));
+-		return PTR_ERR(dcp->phy);
+-	}
++	ret = dcp_fixed_phy_get(dcp);
++	if (ret)
++		return ret;
+ 	dcp->fixed_phy = dcp->phy;
+ 
+ 	if (fw_compat == DCP_FIRMWARE_V_26_6_DESKTOP ||

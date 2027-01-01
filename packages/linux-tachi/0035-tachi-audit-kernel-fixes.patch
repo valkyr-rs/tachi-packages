@@ -21,7 +21,7 @@ fuse, pci, vfio, packet, skbuff: right offsets and references for processes
 sched_ext: a task's weight comes from its nice level, not BORE's penalty.
 
 diff --git a/block/adios.c b/block/adios.c
-index e55d966..72f54f4 100644
+index e55d966a6d..72f54f4481 100644
 --- a/block/adios.c
 +++ b/block/adios.c
 @@ -266,6 +266,7 @@ struct adios_data {
@@ -235,10 +235,10 @@ index e55d966..72f54f4 100644
  		.has_work			= adios_has_work,
  		.init_sched			= adios_init_sched,
 diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
-index e18da3a..5fa4c80 100644
+index e1ba4af5fe..86630988b2 100644
 --- a/drivers/gpu/drm/apple/dcp.c
 +++ b/drivers/gpu/drm/apple/dcp.c
-@@ -20634,8 +20634,7 @@ static int dcp_t6041_display_poweron(struct apple_dcp *dcp)
+@@ -21667,8 +21667,7 @@ static int dcp_t6041_display_poweron(struct apple_dcp *dcp)
  		WRITE_ONCE(dcp->s2r_dart_err, 0);
  		reinit_completion(&dcp->s2r_dart_done);
  		WRITE_ONCE(dcp->s2r_active, true);
@@ -249,10 +249,10 @@ index e18da3a..5fa4c80 100644
  		if (ret) {
  			dcp_s2r_dart_end(dcp);
 diff --git a/drivers/gpu/drm/asahi/gpu.rs b/drivers/gpu/drm/asahi/gpu.rs
-index 1800a96..3a78c76 100644
+index b9389f6f16..7d88b53d8e 100644
 --- a/drivers/gpu/drm/asahi/gpu.rs
 +++ b/drivers/gpu/drm/asahi/gpu.rs
-@@ -738,6 +738,8 @@ pub(crate) trait Gpu: Send + Sync {
+@@ -840,6 +840,8 @@ pub(crate) trait Gpu: Send + Sync {
      fn ids(&self) -> &SequenceIDs;
      /// Check whether the GPU is crashed
      fn is_crashed(&self) -> bool;
@@ -261,7 +261,7 @@ index 1800a96..3a78c76 100644
      /// Whether the firmware can be parked for a firmware-driven sleep and restarted after it.
      fn sleep_supported(&self) -> bool {
          false
-@@ -1930,7 +1932,7 @@ impl GpuManager::ver {
+@@ -2082,7 +2084,7 @@ impl GpuManager::ver {
  
      /// Resume the GPU firmware after it halts (due to a timeout, fault, or request).
      fn recover(&self, log: bool) {
@@ -270,7 +270,7 @@ index 1800a96..3a78c76 100644
              let halt_count = raw.flags.halt_count.load(Ordering::Relaxed);
              let mut halted = raw.flags.halted.load(Ordering::Relaxed);
              if log {
-@@ -1963,8 +1965,13 @@ impl GpuManager::ver {
+@@ -2115,8 +2117,13 @@ impl GpuManager::ver {
                  raw.flags.resume.store(1, Ordering::SeqCst);
              } else {
                  dev_err!(self.dev.as_ref(), "  Cannot recover.\n");
@@ -284,7 +284,7 @@ index 1800a96..3a78c76 100644
      }
  
      /// Return the packed GPU enabled core masks.
-@@ -2394,6 +2401,13 @@ impl Gpu for GpuManager::ver {
+@@ -2640,6 +2647,13 @@ impl Gpu for GpuManager::ver {
          self.crashed.load(Ordering::Relaxed)
      }
  
@@ -299,10 +299,10 @@ index 1800a96..3a78c76 100644
          self.cfg.sleep_restart
      }
 diff --git a/drivers/gpu/drm/asahi/queue/mod.rs b/drivers/gpu/drm/asahi/queue/mod.rs
-index 017cac5..bcf073e 100644
+index ce93351482..c3fc6b9011 100644
 --- a/drivers/gpu/drm/asahi/queue/mod.rs
 +++ b/drivers/gpu/drm/asahi/queue/mod.rs
-@@ -647,6 +647,8 @@ pub(crate) struct QueueJob {
+@@ -649,6 +649,8 @@ pub(crate) struct QueueJob {
  pub(crate) struct QueueTimeout {
      dev: AsahiDevRef,
      id: u64,
@@ -311,7 +311,7 @@ index 017cac5..bcf073e 100644
  }
  
  #[versions(AGX)]
-@@ -810,6 +812,7 @@ impl sched::JobImpl for QueueJob::ver {
+@@ -812,6 +814,7 @@ impl sched::JobImpl for QueueJob::ver {
          QueueTimeout {
              dev: self.dev.clone(),
              id: self.id,
@@ -319,7 +319,7 @@ index 017cac5..bcf073e 100644
          }
      }
  
-@@ -1180,13 +1183,32 @@ impl sched::JobImpl for QueueJob::ver {
+@@ -1185,13 +1188,32 @@ impl sched::JobImpl for QueueJob::ver {
      }
  
      fn timed_out(job: &mut QueueTimeout, _finished: bool) -> sched::Status {
@@ -356,56 +356,8 @@ index 017cac5..bcf073e 100644
      }
  
      fn cancel(job: &mut Self) {
-diff --git a/drivers/gpu/drm/aurora/aurora_core.rs b/drivers/gpu/drm/aurora/aurora_core.rs
-index e5a1434..f741287 100644
---- a/drivers/gpu/drm/aurora/aurora_core.rs
-+++ b/drivers/gpu/drm/aurora/aurora_core.rs
-@@ -13290,26 +13290,6 @@ mod tests {
-                 run(64, 1_000) == (DrainWait::LIMIT_MS, false));
-     }
- 
--    #[test]
--    fn test_sleep_drain_waits_while_jobs_finish() {
--        use crate::sleep::DrainWait;
--        // `jobs` of `job_ms` each, one after the other: how long the sleep waits, and whether
--        // the GPU is done by then.
--        let run = |jobs: usize, job_ms: u32| {
--            let (mut w, mut t) = (DrainWait::new(), 0);
--            loop {
--                let left = jobs.saturating_sub((t / job_ms) as usize);
--                if left == 0 { return (t, true); }
--                if !w.keep_waiting(left, 5) { return (w.waited_ms(), false); }
--                t += 5;
--            }
--        };
--        eqs!(run(1, 120) => (120, true), run(25, 120) => (3_000, true),
--             run(64, 120) => (7_680, true), run(1, 2_900) => (2_900, true));
--        checks!(!run(1, 60_000).1, run(1, 60_000).0 <= DrainWait::STALL_MS + 5,
--                run(64, 1_000) == (DrainWait::LIMIT_MS, false));
--    }
--
-     #[test]
-     fn test_hibernation_lifecycle_and_fail_safe_containment() {
-         use sleep::{
-diff --git a/drivers/gpu/drm/aurora/queue.rs b/drivers/gpu/drm/aurora/queue.rs
-index 6bfb71a..6b947c7 100644
---- a/drivers/gpu/drm/aurora/queue.rs
-+++ b/drivers/gpu/drm/aurora/queue.rs
-@@ -15707,7 +15707,11 @@ impl Queue {
-             }
-             (g.cons_bytes, g.ring_vmap_ptr, core::mem::take(&mut g.render_sibling_drop))
-         };
--        if drop_sibling { self.drop_idle_render_sibling(None); }
-+        if drop_sibling && !self.drop_idle_render_sibling(None) {
-+            // Still at work: keep renders off it, and try again at the next kick.
-+            let mut g = self.inner.lock();
-+            if g.render_sibling.is_some() { g.render_sibling_drop = true; }
-+        }
-         // SAFETY: the ring BO's vmap covers `self.ring_bytes` bytes of the pinned shmem BO and
-         // `self.pending_kick` serializes all `KICK` ioctls (only `KICK` advances `cons_bytes`).
-         let ring_view =
 diff --git a/drivers/gpu/drm/drm_panic_helper.c b/drivers/gpu/drm/drm_panic_helper.c
-index 385a07e..f0e1805 100644
+index 385a07ed31..f0e1805eed 100644
 --- a/drivers/gpu/drm/drm_panic_helper.c
 +++ b/drivers/gpu/drm/drm_panic_helper.c
 @@ -39,13 +39,11 @@ static struct drm_panic_line panic_msg[] = {
@@ -428,7 +380,7 @@ index 385a07e..f0e1805 100644
  
  static const size_t logo_ascii_lines = ARRAY_SIZE(logo_ascii);
 diff --git a/drivers/hid/dockchannel-hid/dockchannel-hid.c b/drivers/hid/dockchannel-hid/dockchannel-hid.c
-index f6067aa..5f8ad85 100644
+index f6067aab61..5f8ad8561b 100644
 --- a/drivers/hid/dockchannel-hid/dockchannel-hid.c
 +++ b/drivers/hid/dockchannel-hid/dockchannel-hid.c
 @@ -61,6 +61,8 @@
@@ -541,7 +493,7 @@ index f6067aa..5f8ad85 100644
  		dchid->host_asleep = false;
  		ret = dchid_host_state(dchid, HOST_STATE_AWAKE);
 diff --git a/drivers/mfd/macsmc.c b/drivers/mfd/macsmc.c
-index 38d5875..7721046 100644
+index 43067ba6c9..c1cfad1c56 100644
 --- a/drivers/mfd/macsmc.c
 +++ b/drivers/mfd/macsmc.c
 @@ -8,6 +8,8 @@
@@ -560,8 +512,8 @@ index 38d5875..7721046 100644
 +#include <linux/pm_qos.h>
  #include <linux/soc/apple/rtkit.h>
  #include <linux/soc/apple/sleep.h>
- #include <linux/string.h>
-@@ -616,6 +619,71 @@ int apple_smc_unregister_thermal_notifier(struct notifier_block *nb)
+ #include <linux/soc/apple/sleep-ans.h>
+@@ -722,6 +725,71 @@ int apple_smc_unregister_thermal_notifier(struct notifier_block *nb)
  }
  EXPORT_SYMBOL_GPL(apple_smc_unregister_thermal_notifier);
  
@@ -633,7 +585,7 @@ index 38d5875..7721046 100644
  static bool apple_smc_syslog_is_thermal_sleep(const char *context, const char *message)
  {
  	if (!message)
-@@ -629,6 +697,7 @@ static void apple_smc_rtkit_syslog_rx(void *cookie, const char *context,
+@@ -735,6 +803,7 @@ static void apple_smc_rtkit_syslog_rx(void *cookie, const char *context,
  				      const char *message)
  {
  	struct apple_smc *smc = cookie;
@@ -641,7 +593,7 @@ index 38d5875..7721046 100644
  
  	if (!apple_smc_syslog_is_thermal_sleep(context, message))
  		return;
-@@ -636,8 +705,10 @@ static void apple_smc_rtkit_syslog_rx(void *cookie, const char *context,
+@@ -742,8 +811,10 @@ static void apple_smc_rtkit_syslog_rx(void *cookie, const char *context,
  	if (smc && smc->dev)
  		dev_warn_ratelimited(smc->dev,
  				     "SMC thermal pressure sleep demand received; notifying thermal drivers\n");
@@ -655,7 +607,7 @@ index 38d5875..7721046 100644
  
  static const struct apple_rtkit_ops apple_smc_rtkit_ops = {
 diff --git a/drivers/pci/mmap.c b/drivers/pci/mmap.c
-index 4447b29..740ca3a 100644
+index 4447b29050..740ca3a983 100644
 --- a/drivers/pci/mmap.c
 +++ b/drivers/pci/mmap.c
 @@ -13,6 +13,12 @@
@@ -746,7 +698,7 @@ index 4447b29..740ca3a 100644
  	return 0;
  }
 diff --git a/drivers/pci/proc.c b/drivers/pci/proc.c
-index 3d7a9ed..50566cc 100644
+index 3d7a9ed5fc..50566cc3a9 100644
 --- a/drivers/pci/proc.c
 +++ b/drivers/pci/proc.c
 @@ -300,8 +300,10 @@ static int proc_bus_pci_mmap(struct file *file, struct vm_area_struct *vma)
@@ -763,10 +715,10 @@ index 3d7a9ed..50566cc 100644
  				  fpriv->mmap_state, write_combine);
  	if (ret < 0)
 diff --git a/drivers/soc/apple/pnon.rs b/drivers/soc/apple/pnon.rs
-index 4a3a7db..b221932 100644
+index e856fd6389..a4a5a09dca 100644
 --- a/drivers/soc/apple/pnon.rs
 +++ b/drivers/soc/apple/pnon.rs
-@@ -326,6 +326,9 @@ pub(crate) struct Exchange {
+@@ -328,6 +328,9 @@ pub(crate) struct Exchange {
      /// Whether an abandoned boot-policy digest read is still waiting for a
      /// late answer whose digest should be recorded rather than discarded.
      late_digest_wanted: bool,
@@ -776,15 +728,15 @@ index 4a3a7db..b221932 100644
  }
  
  impl Exchange {
-@@ -338,6 +341,7 @@ impl Exchange {
-             reply: KVec::new(),
+@@ -341,6 +344,7 @@ impl Exchange {
              unanswered: 0,
+             answered: false,
              late_digest_wanted: false,
 +            draining: false,
          }
      }
  
-@@ -362,7 +366,12 @@ impl Exchange {
+@@ -366,7 +370,12 @@ impl Exchange {
      /// exchange starts until it is: if the enclave never answers, the
      /// endpoint stays closed until the driver is bound again.
      pub(crate) fn stray_pending(&self) -> bool {
@@ -797,16 +749,16 @@ index 4a3a7db..b221932 100644
 +        self.draining = draining;
      }
  
-     /// Starts an exchange; returns its number. With `full`, the answer's
-@@ -689,6 +698,7 @@ impl SepData {
+     fn silent(&self) -> bool {
+@@ -749,6 +758,7 @@ impl SepData {
          let (generation, full) = {
              let mut rx = self.pnon_rx.lock();
              let late = rx.arrived();
 +            rx.set_draining(true);
              let Some(generation) = rx.current() else {
-                 // The late answer to a request given up on, or to one of two
-                 // digest reads: nothing waits for it. If it belongs to an
-@@ -735,6 +745,7 @@ impl SepData {
+                 if late {
+                     self.pnon_wq.notify_all();
+@@ -798,6 +808,7 @@ impl SepData {
                  } else {
                      self.pnon_unexpected(&msg);
                  }
@@ -814,7 +766,7 @@ index 4a3a7db..b221932 100644
                  return;
              };
              (generation, rx.wants_full())
-@@ -748,7 +759,12 @@ impl SepData {
+@@ -811,7 +822,12 @@ impl SepData {
              self.pnon_malformed(&msg);
          }
          self.ool_repoison(&self.ool_pnon, 0, DIGEST_REPLY_LEN);
@@ -828,7 +780,7 @@ index 4a3a7db..b221932 100644
              self.pnon_wq.notify_all();
          }
      }
-@@ -796,7 +812,12 @@ impl SepData {
+@@ -859,7 +875,12 @@ impl SepData {
              bytes = KVec::new();
          }
          self.ool_repoison(&self.ool_pnon, 0, OOL_SIZE_PNON);
@@ -843,10 +795,10 @@ index 4a3a7db..b221932 100644
          }
      }
 diff --git a/drivers/usb/dwc3/dwc3-apple.c b/drivers/usb/dwc3/dwc3-apple.c
-index 56f10d9..d071d1d 100644
+index d920104e5c..e3744ffd48 100644
 --- a/drivers/usb/dwc3/dwc3-apple.c
 +++ b/drivers/usb/dwc3/dwc3-apple.c
-@@ -1829,11 +1829,49 @@ static void dwc3_apple_ss_check(struct dwc3_apple *appledwc)
+@@ -1843,11 +1843,49 @@ static void dwc3_apple_ss_check(struct dwc3_apple *appledwc)
  	usb_put_dev(usb2);
  }
  
@@ -897,7 +849,7 @@ index 56f10d9..d071d1d 100644
  
  	/* TEST (J714s): a Type-C host's SuperSpeed device after a sleep. */
  	if (!appledwc->fixed_hub) {
-@@ -1849,7 +1887,23 @@ static void dwc3_apple_hub_check(struct work_struct *work)
+@@ -1863,7 +1901,23 @@ static void dwc3_apple_hub_check(struct work_struct *work)
  		return;
  
  	/* The fixed USB2 hub tells us nothing about SuperSpeed storage. */
@@ -923,7 +875,7 @@ index 56f10d9..d071d1d 100644
  
  static int dwc3_apple_exit(struct dwc3_apple *appledwc)
 diff --git a/drivers/vfio/pci/vfio_pci_core.c b/drivers/vfio/pci/vfio_pci_core.c
-index 5094b50..b76c519 100644
+index 5094b50429..b76c51982e 100644
 --- a/drivers/vfio/pci/vfio_pci_core.c
 +++ b/drivers/vfio/pci/vfio_pci_core.c
 @@ -1809,6 +1809,13 @@ int vfio_pci_core_mmap(struct vfio_device *core_vdev, struct vm_area_struct *vma
@@ -940,125 +892,8 @@ index 5094b50..b76c519 100644
  	index = vma->vm_pgoff >> (VFIO_PCI_OFFSET_SHIFT - PAGE_SHIFT);
  
  	if (index >= VFIO_PCI_NUM_REGIONS + vdev->num_regions)
-diff --git a/fs/fuse/dev.c b/fs/fuse/dev.c
-index e6a9aab..ba52868 100644
---- a/fs/fuse/dev.c
-+++ b/fs/fuse/dev.c
-@@ -1000,6 +1000,67 @@ void fuse_copy_init(struct fuse_copy_state *cs, bool write,
- 	cs->iter = iter;
- }
- 
-+#ifdef CONFIG_MM_SUBPAGE
-+/*
-+ * A server with smaller pages than the kernel's: a native page can hold data
-+ * of several of its pages, so take the exact piece. Returns 0 if this buffer
-+ * is an ordinary one, 1 once the piece is in @cs, or an error.
-+ */
-+static int fuse_copy_get_fragment(struct fuse_copy_state *cs)
-+{
-+	struct iov_iter *iter = cs->iter;
-+	unsigned int gup_flags = 0;
-+	unsigned long addr;
-+	size_t len;
-+	long ret;
-+
-+	if (!user_backed_iter(iter) || !current->mm ||
-+	    mm_page_size(current->mm) == PAGE_SIZE)
-+		return 0;
-+	/* Step over segments without data */
-+	iov_iter_advance(iter, 0);
-+	if (!iov_iter_count(iter))
-+		return -EIO;
-+	addr = (unsigned long)iter_iov_addr(iter);
-+	len = min3(iter_iov_len(iter), iov_iter_count(iter), (size_t)PAGE_SIZE);
-+	if (!access_ok((void __user *)addr, len))
-+		return -EFAULT;
-+	if (iov_iter_rw(iter) != WRITE)
-+		gup_flags |= FOLL_WRITE;
-+	if (iter->nofault)
-+		gup_flags |= FOLL_NOFAULT;
-+	ret = get_user_fragments_remote(current->mm, addr, len, gup_flags,
-+					&cs->frag, 1);
-+	if (ret <= 0)
-+		return ret ? ret : -EFAULT;
-+	iov_iter_advance(iter, cs->frag.length);
-+	cs->pg = folio_page(cs->frag.folio, cs->frag.offset >> PAGE_SHIFT);
-+	cs->offset = offset_in_page(cs->frag.offset);
-+	cs->len = cs->frag.length;
-+	return 1;
-+}
-+
-+static bool fuse_copy_put_fragment(struct fuse_copy_state *cs)
-+{
-+	if (!cs->frag.folio)
-+		return false;
-+	if (cs->write)
-+		flush_dcache_page(cs->pg);
-+	release_user_fragments(&cs->frag, 1, cs->write);
-+	return true;
-+}
-+#else
-+static int fuse_copy_get_fragment(struct fuse_copy_state *cs)
-+{
-+	return 0;
-+}
-+
-+static bool fuse_copy_put_fragment(struct fuse_copy_state *cs)
-+{
-+	return false;
-+}
-+#endif
-+
- /* Unmap and put previous page of userspace buffer */
- void fuse_copy_finish(struct fuse_copy_state *cs)
- {
-@@ -1009,7 +1070,7 @@ void fuse_copy_finish(struct fuse_copy_state *cs)
- 		if (cs->write)
- 			buf->len = PAGE_SIZE - cs->len;
- 		cs->currbuf = NULL;
--	} else if (cs->pg) {
-+	} else if (cs->pg && !fuse_copy_put_fragment(cs)) {
- 		if (cs->write) {
- 			flush_dcache_page(cs->pg);
- 			set_page_dirty_lock(cs->pg);
-@@ -1069,6 +1130,12 @@ static int fuse_copy_fill(struct fuse_copy_state *cs)
- 		}
- 	} else {
- 		size_t off;
-+
-+		err = fuse_copy_get_fragment(cs);
-+		if (err < 0)
-+			return err;
-+		if (err)
-+			return lock_request(cs->req);
- 		err = iov_iter_get_pages2(cs->iter, &page, PAGE_SIZE, 1, &off);
- 		if (err < 0)
- 			return err;
-diff --git a/fs/fuse/fuse_dev_i.h b/fs/fuse/fuse_dev_i.h
-index a8eba46..4dd5ed2 100644
---- a/fs/fuse/fuse_dev_i.h
-+++ b/fs/fuse/fuse_dev_i.h
-@@ -12,6 +12,7 @@
- #include <linux/wait.h>
- #include <linux/workqueue.h>
- #include <linux/fs.h>
-+#include <linux/mm_subpage.h>
- 
- /* Ordinary requests have even IDs, while interrupts IDs are odd */
- #define FUSE_INT_REQ_BIT (1ULL << 0)
-@@ -326,6 +327,10 @@ struct fuse_copy_state {
- 	struct pipe_inode_info *pipe;
- 	unsigned long nr_segs;
- 	struct page *pg;
-+#ifdef CONFIG_MM_SUBPAGE
-+	/* What @pg is held by if the server uses smaller pages than the kernel */
-+	struct user_page_fragment frag;
-+#endif
- 	unsigned int len;
- 	unsigned int offset;
- 	bool write:1;
 diff --git a/kernel/sched/ext/ext.c b/kernel/sched/ext/ext.c
-index b9e6ed8..7119631 100644
+index b9e6ed8ea5..7119631ea9 100644
 --- a/kernel/sched/ext/ext.c
 +++ b/kernel/sched/ext/ext.c
 @@ -5100,7 +5100,13 @@ static void reweight_task_scx(struct rq *rq, struct task_struct *p,
@@ -1077,7 +912,7 @@ index b9e6ed8..7119631 100644
  		SCX_CALL_OP_TASK(sch, set_weight, rq, p, p->scx.weight);
  }
 diff --git a/mm/migrate.c b/mm/migrate.c
-index 88b2b6f..f40ab87 100644
+index 88b2b6f6c7..f40ab87e52 100644
 --- a/mm/migrate.c
 +++ b/mm/migrate.c
 @@ -1301,6 +1301,7 @@ static int migrate_folio_unmap(struct folio *src, struct folio *dst,
@@ -1115,10 +950,10 @@ index 88b2b6f..f40ab87 100644
  	return rc;
  }
 diff --git a/mm/user-subpage-memory.c b/mm/user-subpage-memory.c
-index b6578cd..20ad8e4 100644
+index c031ffbb80..3878c1fdca 100644
 --- a/mm/user-subpage-memory.c
 +++ b/mm/user-subpage-memory.c
-@@ -177,6 +177,9 @@ static struct folio *cow_subpage_speculative_folio(struct mm_struct *mm,
+@@ -178,6 +178,9 @@ static struct folio *cow_subpage_speculative_folio(struct mm_struct *mm,
  	return folio;
  }
  
@@ -1128,7 +963,7 @@ index b6578cd..20ad8e4 100644
  /* The returned initialized slot owns a reference and has its folio locked. */
  static struct mm_subpage *cow_subpage_prealloc(struct mm_struct *mm,
  		struct vm_area_struct *vma, unsigned long addr,
-@@ -187,7 +190,7 @@ static struct mm_subpage *cow_subpage_prealloc(struct mm_struct *mm,
+@@ -188,7 +191,7 @@ static struct mm_subpage *cow_subpage_prealloc(struct mm_struct *mm,
  	struct mm_subpage *slot;
  	struct folio *folio;
  	unsigned int offset = vma_page_offset_at(vma, addr).offset;
@@ -1137,7 +972,7 @@ index b6578cd..20ad8e4 100644
  	int err;
  
  retry_private:
-@@ -246,6 +249,12 @@ retry_private:
+@@ -247,6 +250,12 @@ retry_private:
  			folio_put(folio);
  			if (err == -EEXIST) {
  				cond_resched();
@@ -1150,7 +985,7 @@ index b6578cd..20ad8e4 100644
  				continue;
  			}
  			slot = ERR_PTR(err);
-@@ -1189,7 +1198,7 @@ static int anon_subpage_prealloc_mask(struct mm_struct *mm,
+@@ -1190,7 +1199,7 @@ static int anon_subpage_prealloc_mask(struct mm_struct *mm,
  	struct mm_subpage_pool *pool;
  	struct folio *folio;
  	unsigned int count = hweight_long(mask);
@@ -1159,7 +994,7 @@ index b6578cd..20ad8e4 100644
  	bool arbitrary;
  	int err;
  
-@@ -1246,6 +1255,11 @@ retry_private:
+@@ -1247,6 +1256,11 @@ retry_private:
  			folio_put(folio);
  			if (err == -EEXIST) {
  				cond_resched();
@@ -1172,7 +1007,7 @@ index b6578cd..20ad8e4 100644
  			}
  			break;
 diff --git a/net/core/skbuff.c b/net/core/skbuff.c
-index 95817ec..46e0646 100644
+index 95817eca50..46e0646c1a 100644
 --- a/net/core/skbuff.c
 +++ b/net/core/skbuff.c
 @@ -7773,7 +7773,7 @@ static int skb_splice_hold_subpages(struct sk_buff *skb, struct page *page,
@@ -1185,7 +1020,7 @@ index 95817ec..46e0646 100644
  	/* Preserve the allocation-free native anonymous path. */
  	probe = mm_subpage_get_from_phys(page_to_phys(page) + round_down(off, MM_SUBPAGE_SIZE));
 diff --git a/net/packet/af_packet.c b/net/packet/af_packet.c
-index 77b2a77..a30740c 100644
+index 77b2a7700c..a30740c39b 100644
 --- a/net/packet/af_packet.c
 +++ b/net/packet/af_packet.c
 @@ -4798,8 +4798,11 @@ static int packet_mmap(struct file *file, struct socket *sock,
@@ -1201,8 +1036,20 @@ index 77b2a77..a30740c 100644
  				if (unlikely(err))
  					goto out;
  				start += PAGE_SIZE;
+diff --git a/sound/soc/apple/aop_t8140.rs b/sound/soc/apple/aop_t8140.rs
+index 682baf2fce..3513f62a50 100644
+--- a/sound/soc/apple/aop_t8140.rs
++++ b/sound/soc/apple/aop_t8140.rs
+@@ -591,6 +591,7 @@ impl SndSocT8140AopDriver {
+                 lpai_run <- new_mutex!(LpaiRun {
+                     users: 0,
+                     running: false,
++                    unsure: false,
+                 }),
+             }),
+             GFP_KERNEL,
 diff --git a/sound/soc/apple/aop_t8140/mic_pcm.rs b/sound/soc/apple/aop_t8140/mic_pcm.rs
-index 3263992..9bd2681 100644
+index 3263992a6d..9bd2681292 100644
 --- a/sound/soc/apple/aop_t8140/mic_pcm.rs
 +++ b/sound/soc/apple/aop_t8140/mic_pcm.rs
 @@ -292,7 +292,8 @@ unsafe extern "C" fn lpai_pcm_prepare(substream: *mut bindings::snd_pcm_substrea
@@ -1216,7 +1063,7 @@ index 3263992..9bd2681 100644
          }
          data.powered.store(true, Relaxed);
 diff --git a/sound/soc/apple/aop_t8140/power.rs b/sound/soc/apple/aop_t8140/power.rs
-index c9ac78b..7e91a77 100644
+index c9ac78b165..7e91a77644 100644
 --- a/sound/soc/apple/aop_t8140/power.rs
 +++ b/sound/soc/apple/aop_t8140/power.rs
 @@ -149,6 +149,9 @@ pub(super) struct LpaiRun {
@@ -1274,23 +1121,11 @@ index c9ac78b..7e91a77 100644
          svc.running.store(true, Relaxed);
          Ok(())
      }
-diff --git a/sound/soc/apple/aop_t8140.rs b/sound/soc/apple/aop_t8140.rs
-index 682baf2..3513f62 100644
---- a/sound/soc/apple/aop_t8140.rs
-+++ b/sound/soc/apple/aop_t8140.rs
-@@ -591,6 +591,7 @@ impl SndSocT8140AopDriver {
-                 lpai_run <- new_mutex!(LpaiRun {
-                     users: 0,
-                     running: false,
-+                    unsure: false,
-                 }),
-             }),
-             GFP_KERNEL,
 diff --git a/sound/soc/apple/t8152_aop_audio.rs b/sound/soc/apple/t8152_aop_audio.rs
-index 7be1891..e32365b 100644
+index b0ff6bdf63..de7f3cef89 100644
 --- a/sound/soc/apple/t8152_aop_audio.rs
 +++ b/sound/soc/apple/t8152_aop_audio.rs
-@@ -1162,7 +1162,12 @@ impl T8152AopAudio {
+@@ -1252,7 +1252,12 @@ impl T8152AopAudio {
          if svc.running.load(Relaxed) {
              return Ok(());
          }

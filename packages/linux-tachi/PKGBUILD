@@ -8,21 +8,21 @@
 # Source/build validation is separate from device installation qualification.
 
 _auroraver=7.4.0
-_aurorarel=26
-pkgrel=1.5
+_aurorarel=29
+pkgrel=1.1
 
 # Immutable pin on aurora-silicon/linux main. Every bump is a
 # PR that moves _commit; its cold-boot qualification is recorded in
 # the PR's attached qualification evidence before channel publication.
-_commit=4dc5a1efb3f64e89816f31702b03ba7047c9f112
-_sha256=201ec0bd0ef4f5708cda0debf576335d6e40301ead10c3475195188748813213
+_commit=3b2555f6e93268f9f5d7de8a347224ef9b935985
+_sha256=6cc7d14956432485a96f21484545d95d02e653bf93d506ea3e2906a320aec708
 
 # APFS (aurora-silicon/apfs kmod/) is built with this kernel and installed
 # with its modules, so modules_install signs it with this build's key and
 # 'modprobe apfs' works on a stock install. A module built against the headers
 # later would not carry that signature. Move the pin with the apfs repository.
-_apfs_commit=0e87eaf64d4f2aafff42ab4644c6f8c447be21ac
-_apfs_sha256=7dde16fa848e8fb31ab3f8adaee0526c2794880981f8c03c3bfe5be59db3e872
+_apfs_commit=65e54ae3b0cdb7dc875172030b01d1988e84a5e5
+_apfs_sha256=c620d5505d309eb91493db8ec1254fea640bfd5f24e63af2835a685618d01b2a
 
 # 1 with a kernel pin whose configuration resolves CONFIG_ARM64_CTXR_EXECMEM=y
 # (aurora-silicon/linux#985), which keeps every kernel code page inside the
@@ -85,16 +85,14 @@ source=(validate-config.py "linux-${_commit}.tar.gz::https://codeload.github.com
         "0020-aurora-feed-power-usb-sensors.patch"
         "0021-aurora-feed-graphics.patch"
         "0022-aurora-feed-screen-bluetooth.patch"
-        "0030-aurora24-release-fixes.patch"
+        "0030-aurora-release-fixes.patch"
         "0031-linux75-fixes.patch"
-        "0032-tachi-m4-max-fixes.patch"
-        "0033-aurora25-release-fixes.patch"
-        "0034-aurora26-release-fixes.patch"
         "0035-tachi-audit-kernel-fixes.patch"
         "0036-tachi-audit-serious-fixes.patch"
         "0037-linux-74-repairs.patch"
-        "0038-aurora-main-fixes.patch"
         "0039-linux-74-repairs-fit.patch"
+        "0032-tachi-m4-max-fixes.patch"
+        "0033-aurora29-release-fixes.patch"
         "tachi_clut224.ppm"
         "tachi.config")
 sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
@@ -106,30 +104,28 @@ sha256sums=('534214d07ad388822b3d7ca2b63efce988c1424131329775479ebbd7552715b0'
             '26293576b6b9091cc8a725a85326b945f32fc87127878c8704d2f3927d58bd69'
             '85455ba75cdbb6ffbe90871154100f1d2bc271ec18071b5b98acf5bc7b1ec6b6'
             '4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865'
-            'b872bbc4d31fd03ab65c6aeac8b2bd84bdcc9ba44c1d2e85825300764c26aaf3'
-            'b20221fb3bab49af7039c9a1f5b03d99676cbb23ad108fe7058502df4c581be4'
-            '8d087336f7b1877baec1131e05e3226709180edc2d5c6c2cd114a283342e8500'
-            '900865d6cfad62905fa1ba01a39bb8d8ea0adb2ab24f523e439e5ff2ad8ac865'
-            '9b51b51da7643f3c67fe0ed01fd7d944b9147ec2eb1bcdd9c658e6ec7509c967'
-            '4e20f199e3ba9646c5528a545e7bac6ed3956d73010f790a9edd719c90a55742'
-            '16c4b0d308fa514c4d96e5cdac543c28d5459cfd2fd9b0272241176a6aceca31'
-            '12753647f15e58b31d51494aeb203e3026cd08ebf01eea8f1f479982f68fc6b6'
-            '2564217a792e505c053f8d3991a9da374e8c39207a461afb934a23e92f86a2a6'
-            '45d6d812cecd888c8d94fe64002b47307b8201b90ef2c9843a82cfc6df5db54e'
-            'e542c5ebf21b5da30420b42cfd299e5691dd28ff9f5602943401e74d80b2134f'
-            'df737347145f59736f2b980f2924aeb571999b0e3efb0bcefb6829d7f23e3263'
-            'e0a3823b307428f9fce5f2fc01c2ffb729a835784c8a5672d0cb70c97005c844'
-            'f10018b0985b4000444b3d0241ade7688536483b86574c12b66fcbcfa86300b2'
-            '3ef923a567005e6efeb690aeba31f025ac1f6f6e88de67ea47e1b31cb662c0dd'
-            '3771be7979711ff71a82288e3e9c0ad0618c91297b05ae77f07d59898c7b7af5'
-            '1e8dc63355e17ae4f975d107d696868f11f8b05b9d8ab9b7338c866cd7c23834'
-            '1d6a88a85d6132cb37aa8482da8a432eb89cd895663fa105695f12a8a4a8dccb'
-            '323131388df485b5258a62d47c24f194d4df7822e4a08350d0fd91a67196cea6'
-            'bd6f7ca1162ddc181e5e25d539cda09e14db4ab9212b5112fe3b0526d53cd48c'
-            '105f4249bf886e36015ee2edeefcd6c2086b26192b34bc6eb878fc888aba2fca'
-            'e18db75a8c015e9ffe5aec64ad31f3ca66a6464d074c7ef769c155da11f2d1ac'
+            'baf5999cdad8daf7612f514768c49afac5d9426d3cc2805e7205d80f7cdf1248'
+            '03a8011852209f4c796a98f3330b6a71c19562b68fecd1eb43e5a05b08ffa1eb'
+            '46ae2f709dcb0d04192f88817cf7e6666639b4d60facc824ba7800a51a49bc75'
+            '57138a723667e03e362bfc4ea932f1610a9260ebbc1a4c45cb570e0dee30bd97'
+            '55276f4de102be19d6988a46b65e37c2cd4499168c4c5675bb731fcc48fd1547'
+            'd3af3a3df1149e799d0b594c27670fd6d3e3e6094d1aa5d7b952922d170fdf1b'
+            '53e95a2fc4539dde65e22460f2bfd83596117a2881a9786010f5794db88a6f20'
+            '5d8be0a5f2d2b0f96372ee1561a52a59c2e00f04a2e61dcbb0fc12fcac37407c'
+            '55a851a1d0dba02504ead83667ae778911490d61b15473c9a2259421328bbb46'
+            'fbf24fc9abe4ec4e7caaa0c0960619d1a1768e784a8341846c0873c017f40d6c'
+            '476eb26bfba656b9c318b9b1309ad0948d722be83e1c8d49eb3098af5cd36123'
+            '2eecc00d5d3e34da5d7b5445ae217222219de1f903edcd2002872ed2e810861e'
+            'd43303b00879e10db13bb5995a99dd9996bfae4c1b2ce85d693ccb256c306033'
+            '4adeffcaef04a59e9a4ea858f3621b69383dd65b5a010d2c63c08011d3975f06'
+            'cea67c4a04dc8c4af14cce51db512a86f1fe80a72d9f8f5120caf3d8b5462a67'
+            '755f713078c92e9c439d20287b08edddb21e7e3f39a497e2bdc306d43aa5bfae'
+            'e37012bb436697e3723539f1861ae176310d67b0c10902639ea845f93d5b69c2'
+            '2d948b5ca1977d7dc94d9d3719eb1de6e27c2be6e2eb2e80c4e10f0a11f70d71'
+            '7539967cf0c4d16a33e4bcaeb37f80660a1cbf385d022b12bbabd93a5cb6e07a'
+            '559cb65e78d069714583ff35e4a124d92f883547d1bc35ad6fd2af1942248dd2'
             'd4ed170002217a338234cc8b30b291bdb7100222e427cfd298a3a46141316e94'
-            '9ff2d2304769bf72dbbe88c7a1e3cecb9703cdcb9d46b1816324cc859524975f')
+            '58da878e4691d5da41a3c57cf5b2f891d472c37487247fb08d9fc3e535c3ad50')
 
 
 # Kbuild takes ARCH literally and knows arm64, not aarch64.

@@ -20,13 +20,16 @@ Kept, fitted to 7.4:
   cpuidle      cpuidle_governor_latency_req() moved to drivers/cpuidle's own
                header, so cpuidle-apple.c includes it
 
-Compiled with the full Tachi configuration. Not yet run on hardware.
+Moved to a newer Aurora kernel on 31 December 2026: not yet compiled there, not yet run on hardware.
 
-Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
+Base: aurora-silicon/linux 3b2555f6e93268f9f5d7de8a347224ef9b935985
+plus Tachi's patches before this one
 
+diff --git a/drivers/base/property.c b/drivers/base/property.c
+index 7728116e29..49515a4bc9 100644
 --- a/drivers/base/property.c
 +++ b/drivers/base/property.c
-@@ -692,12 +692,14 @@
+@@ -692,12 +692,14 @@ const char *fwnode_get_name_prefix(const struct fwnode_handle *fwnode)
  bool fwnode_name_eq(const struct fwnode_handle *fwnode, const char *name)
  {
  	const char *node_name;
@@ -42,9 +45,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  }
  EXPORT_SYMBOL_GPL(fwnode_name_eq);
  
+diff --git a/drivers/block/loop.c b/drivers/block/loop.c
+index 702fe377e0..c18fe3134b 100644
 --- a/drivers/block/loop.c
 +++ b/drivers/block/loop.c
-@@ -313,8 +313,9 @@
+@@ -313,8 +313,9 @@ static int lo_fallocate(struct loop_device *lo, struct request *rq, loff_t pos,
  	if (!bdev_max_discard_sectors(lo->lo_device))
  		return -EOPNOTSUPP;
  
@@ -56,6 +61,8 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	if (unlikely(ret && ret != -EINVAL && ret != -EOPNOTSUPP))
  		return -EIO;
  
+diff --git a/drivers/cpuidle/cpuidle-apple.c b/drivers/cpuidle/cpuidle-apple.c
+index b1f8490919..f448d9e9ba 100644
 --- a/drivers/cpuidle/cpuidle-apple.c
 +++ b/drivers/cpuidle/cpuidle-apple.c
 @@ -19,6 +19,8 @@
@@ -67,9 +74,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  enum idle_state {
  	STATE_WFI,
  	STATE_PWRDOWN,
+diff --git a/drivers/net/wireless/realtek/rtw89/chan.c b/drivers/net/wireless/realtek/rtw89/chan.c
+index 6a4ea1c3f9..a7ba47bd9a 100644
 --- a/drivers/net/wireless/realtek/rtw89/chan.c
 +++ b/drivers/net/wireless/realtek/rtw89/chan.c
-@@ -293,20 +293,15 @@
+@@ -293,20 +293,15 @@ void rtw89_config_roc_chandef(struct rtw89_dev *rtwdev,
  	}
  }
  
@@ -94,7 +103,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  {
  	struct rtw89_hal *hal = &rtwdev->hal;
  	struct rtw89_entity_mgnt *mgnt = &hal->entity_mgnt;
-@@ -326,7 +321,7 @@
+@@ -326,7 +321,7 @@ int rtw89_entity_init(struct rtw89_dev *rtwdev)
  
  	hal->entity_force_hw = RTW89_PHY_NUM;
  
@@ -103,9 +112,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  }
  
  static bool rtw89_vif_is_active_role(struct rtw89_vif *rtwvif)
+diff --git a/drivers/net/wireless/realtek/rtw89/chan.h b/drivers/net/wireless/realtek/rtw89/chan.h
+index d8ad44dc0f..f99aca9ef6 100644
 --- a/drivers/net/wireless/realtek/rtw89/chan.h
 +++ b/drivers/net/wireless/realtek/rtw89/chan.h
-@@ -171,7 +171,7 @@
+@@ -171,7 +171,7 @@ void rtw89_config_entity_chandef(struct rtw89_dev *rtwdev,
  void rtw89_config_roc_chandef(struct rtw89_dev *rtwdev,
  			      struct rtw89_vif_link *rtwvif_link,
  			      const struct cfg80211_chan_def *chandef);
@@ -114,9 +125,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  enum rtw89_entity_mode rtw89_entity_recalc(struct rtw89_dev *rtwdev);
  bool rtw89_entity_check_hw(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy_idx);
  void rtw89_entity_force_hw(struct rtw89_dev *rtwdev, enum rtw89_phy_idx phy_idx);
+diff --git a/drivers/net/wireless/realtek/rtw89/core.c b/drivers/net/wireless/realtek/rtw89/core.c
+index 3361cea7b5..a7cda78619 100644
 --- a/drivers/net/wireless/realtek/rtw89/core.c
 +++ b/drivers/net/wireless/realtek/rtw89/core.c
-@@ -401,30 +401,10 @@
+@@ -401,30 +401,10 @@ static void rtw89_traffic_stats_accu(struct rtw89_dev *rtwdev,
  	}
  }
  
@@ -150,7 +163,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  }
  
  void rtw89_get_channel_params(const struct cfg80211_chan_def *chandef,
-@@ -6988,7 +6968,6 @@
+@@ -6988,7 +6968,6 @@ int rtw89_core_init(struct rtw89_dev *rtwdev)
  	const struct rtw89_mac_gen_def *mac = rtwdev->chip->mac_def;
  	struct rtw89_btc *btc = &rtwdev->btc;
  	u8 band;
@@ -158,7 +171,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  
  	rtwdev->io = rtw89_fw_cmd_ofld_alloc_and_get_io_ops(rtwdev);
  
-@@ -7068,11 +7047,8 @@
+@@ -7068,11 +7047,8 @@ int rtw89_core_init(struct rtw89_dev *rtwdev)
  
  	schedule_work(&rtwdev->load_firmware_work);
  
@@ -171,9 +184,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	rtw89_sar_init(rtwdev);
  	rtw89_phy_ant_gain_init(rtwdev);
  
+diff --git a/drivers/net/wireless/realtek/rtw89/core.h b/drivers/net/wireless/realtek/rtw89/core.h
+index 6d8d29489c..d4cb2403fa 100644
 --- a/drivers/net/wireless/realtek/rtw89/core.h
 +++ b/drivers/net/wireless/realtek/rtw89/core.h
-@@ -9511,7 +9511,7 @@
+@@ -9511,7 +9511,7 @@ void rtw89_chip_rfk_channel(struct rtw89_dev *rtwdev,
  			    struct rtw89_vif_link *rtwvif_link);
  const struct rtw89_6ghz_span *
  rtw89_get_6ghz_span(struct rtw89_dev *rtwdev, u32 center_freq);
@@ -182,9 +197,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  void rtw89_get_channel_params(const struct cfg80211_chan_def *chandef,
  			      struct rtw89_chan *chan);
  int rtw89_set_channel(struct rtw89_dev *rtwdev);
+diff --git a/fs/nfsd/nfssvc.c b/fs/nfsd/nfssvc.c
+index 7fd7046202..1e72a55d85 100644
 --- a/fs/nfsd/nfssvc.c
 +++ b/fs/nfsd/nfssvc.c
-@@ -923,8 +923,7 @@
+@@ -923,8 +923,7 @@ nfsd(void *vrqstp)
  {
  	struct svc_rqst *rqstp = (struct svc_rqst *) vrqstp;
  	struct svc_pool *pool = rqstp->rq_pool;
@@ -194,9 +211,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	struct nfsd_net *nn = net_generic(net, nfsd_net_id);
  	struct nfsd_thread_local_info ntli = { };
  	bool have_mutex = false;
+diff --git a/fs/nfsd/xdr4.h b/fs/nfsd/xdr4.h
+index 9c31e9172a..ec19899342 100644
 --- a/fs/nfsd/xdr4.h
 +++ b/fs/nfsd/xdr4.h
-@@ -852,37 +852,6 @@
+@@ -852,37 +852,6 @@ bool nfsd4_mach_creds_match(struct nfs4_client *cl, struct svc_rqst *rqstp);
  bool nfs4svc_decode_compoundargs(struct svc_rqst *rqstp, struct xdr_stream *xdr);
  bool nfs4svc_encode_compoundres(struct svc_rqst *rqstp, struct xdr_stream *xdr);
  __be32 nfsd4_check_resp_size(struct nfsd4_compoundres *, u32);
@@ -234,9 +253,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  void nfsd4_encode_operation(struct nfsd4_compoundres *, struct nfsd4_op *);
  void nfsd4_encode_replay(struct xdr_stream *xdr, struct nfsd4_op *op);
  __be32 nfsd4_encode_fattr_to_buf(__be32 **p, int words,
+diff --git a/fs/proc/generic.c b/fs/proc/generic.c
+index a4b4d5df9d..5043682e95 100644
 --- a/fs/proc/generic.c
 +++ b/fs/proc/generic.c
-@@ -681,9 +681,30 @@
+@@ -681,9 +681,30 @@ struct proc_dir_entry *proc_create(const char *name, umode_t mode,
  }
  EXPORT_SYMBOL(proc_create);
  
@@ -268,7 +289,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  };
  
  struct proc_dir_entry *proc_create_seq_private(const char *name, umode_t mode,
-@@ -698,11 +719,25 @@
+@@ -698,11 +719,25 @@ struct proc_dir_entry *proc_create_seq_private(const char *name, umode_t mode,
  	p->proc_ops = &proc_seq_ops;
  	p->seq_ops = ops;
  	p->state_size = state_size;
@@ -295,7 +316,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  struct proc_dir_entry *proc_create_single_data(const char *name, umode_t mode,
  		struct proc_dir_entry *parent,
  		int (*show)(struct seq_file *, void *), void *data)
-@@ -712,9 +747,8 @@
+@@ -712,9 +747,8 @@ struct proc_dir_entry *proc_create_single_data(const char *name, umode_t mode,
  	p = proc_create_reg(name, mode, &parent, data);
  	if (!p)
  		return NULL;
@@ -306,9 +327,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	return proc_register(parent, p);
  }
  EXPORT_SYMBOL(proc_create_single_data);
+diff --git a/fs/proc/proc_net.c b/fs/proc/proc_net.c
+index db32a5b15b..34060004ea 100644
 --- a/fs/proc/proc_net.c
 +++ b/fs/proc/proc_net.c
-@@ -37,13 +37,13 @@
+@@ -37,13 +37,13 @@ static struct net *get_proc_net(const struct inode *inode)
  	return maybe_get_net(PDE_NET(PDE(inode)));
  }
  
@@ -325,7 +348,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  
  	if (file->f_mode & FMODE_WRITE && !PDE(inode)->write)
  		return -EACCES;
-@@ -51,6 +51,12 @@
+@@ -51,6 +51,12 @@ static int seq_open_net(struct inode *inode, struct file *file)
  	net = get_proc_net(inode);
  	if (!net)
  		return -ENXIO;
@@ -338,7 +361,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  #ifdef CONFIG_NET_NS
  	p->net = net;
  	netns_tracker_alloc(net, &p->ns_tracker, GFP_KERNEL);
-@@ -71,13 +77,18 @@
+@@ -71,13 +77,18 @@ static void seq_file_net_put_net(struct seq_file *seq)
  
  static int seq_release_net(struct inode *ino, struct file *f)
  {
@@ -358,7 +381,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	.proc_release	= seq_release_net,
  };
  
-@@ -114,7 +125,6 @@
+@@ -114,7 +125,6 @@ struct proc_dir_entry *proc_create_net_data(const char *name, umode_t mode,
  	p->proc_ops = &proc_net_seq_ops;
  	p->seq_ops = ops;
  	p->state_size = state_size;
@@ -366,7 +389,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	return proc_register(parent, p);
  }
  EXPORT_SYMBOL_GPL(proc_create_net_data);
-@@ -160,7 +170,6 @@
+@@ -160,7 +170,6 @@ struct proc_dir_entry *proc_create_net_data_write(const char *name, umode_t mode
  	p->proc_ops = &proc_net_seq_ops;
  	p->seq_ops = ops;
  	p->state_size = state_size;
@@ -374,7 +397,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	p->write = write;
  	return proc_register(parent, p);
  }
-@@ -168,25 +177,32 @@
+@@ -168,25 +177,32 @@ EXPORT_SYMBOL_GPL(proc_create_net_data_write);
  
  static int single_open_net(struct inode *inode, struct file *file)
  {
@@ -412,7 +435,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	.proc_release	= single_release_net,
  };
  
-@@ -202,7 +218,6 @@
+@@ -202,7 +218,6 @@ struct proc_dir_entry *proc_create_net_single(const char *name, umode_t mode,
  	pde_force_lookup(p);
  	p->proc_ops = &proc_net_single_ops;
  	p->single_show = show;
@@ -420,7 +443,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	return proc_register(parent, p);
  }
  EXPORT_SYMBOL_GPL(proc_create_net_single);
-@@ -246,7 +261,6 @@
+@@ -246,7 +261,6 @@ struct proc_dir_entry *proc_create_net_single_write(const char *name, umode_t mo
  	pde_force_lookup(p);
  	p->proc_ops = &proc_net_single_ops;
  	p->single_show = show;
@@ -428,9 +451,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	p->write = write;
  	return proc_register(parent, p);
  }
+diff --git a/kernel/signal.c b/kernel/signal.c
+index c4b7dec530..9ae851563f 100644
 --- a/kernel/signal.c
 +++ b/kernel/signal.c
-@@ -4088,7 +4088,7 @@
+@@ -4088,7 +4088,7 @@ int may_kill_task(struct task_struct *p)
  	if (!pid)
  		return -ESRCH;
  
@@ -439,9 +464,11 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  		return -EINVAL;
  
  	return check_kill_permission(SIGKILL, SEND_SIG_NOINFO, p);
+diff --git a/net/sunrpc/xdr.c b/net/sunrpc/xdr.c
+index 3b66a09629..779db27ef5 100644
 --- a/net/sunrpc/xdr.c
 +++ b/net/sunrpc/xdr.c
-@@ -1218,48 +1218,21 @@
+@@ -1218,48 +1218,21 @@ EXPORT_SYMBOL_GPL(__xdr_commit_encode);
  static noinline __be32 *xdr_get_next_encode_buffer(struct xdr_stream *xdr,
  						   size_t nbytes)
  {
@@ -493,7 +520,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	xdr->iov = NULL;
  
  	/*
-@@ -1275,16 +1248,16 @@
+@@ -1275,16 +1248,16 @@ static noinline __be32 *xdr_get_next_encode_buffer(struct xdr_stream *xdr,
  	 * xdr->p is where the next encode will start after
  	 * xdr_commit_encode() has shifted this one back:
  	 */
@@ -516,7 +543,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  	return p;
  out_overflow:
  	trace_rpc_xdr_overflow(xdr, nbytes);
-@@ -1357,8 +1330,7 @@
+@@ -1357,8 +1330,7 @@ int xdr_reserve_space_vec(struct xdr_stream *xdr, size_t nbytes)
  
  	/* XXX: Let's find a way to make this more efficient */
  	while (nbytes) {
@@ -526,7 +553,7 @@ Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112, after 0038
  		thislen = min_t(size_t, nbytes, PAGE_SIZE - thislen);
  
  		p = xdr_reserve_space(xdr, thislen);
-@@ -1430,11 +1402,10 @@
+@@ -1430,11 +1402,10 @@ void xdr_truncate_encode(struct xdr_stream *xdr, size_t len)
  		WARN_ON_ONCE(xdr->iov);
  		return;
  	}

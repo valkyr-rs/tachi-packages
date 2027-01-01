@@ -16,10 +16,10 @@ a request that finds the cluster still busy is kept and written later. The
 Device tree only: older kernels work with these trees as well, so dtb-abi
 stays the same. Not yet run on hardware.
 
-Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
+Base: aurora-silicon/linux 3b2555f6e93268f9f5d7de8a347224ef9b935985
 
 diff --git a/arch/arm64/boot/dts/apple/t6040.dtsi b/arch/arm64/boot/dts/apple/t6040.dtsi
-index 7562c5a0b4f2..a5929b820e12 100644
+index 7956b6876f..4488b52662 100644
 --- a/arch/arm64/boot/dts/apple/t6040.dtsi
 +++ b/arch/arm64/boot/dts/apple/t6040.dtsi
 @@ -9,6 +9,12 @@
@@ -35,7 +35,7 @@ index 7562c5a0b4f2..a5929b820e12 100644
  	opp_p0: opp-table-p0 {
  		compatible = "operating-points-v2";
  		opp-shared;
-@@ -17,97 +23,116 @@ opp01 {
+@@ -17,97 +23,116 @@
  			opp-hz = /bits/ 64 <1260000000>;
  			opp-level = <1>;
  			opp-microwatt = <513000>;
@@ -152,7 +152,7 @@ index 7562c5a0b4f2..a5929b820e12 100644
  			turbo-mode;
  		};
  	};
-@@ -120,97 +145,116 @@ opp01 {
+@@ -120,97 +145,116 @@
  			opp-hz = /bits/ 64 <1260000000>;
  			opp-level = <1>;
  			opp-microwatt = <561800>;

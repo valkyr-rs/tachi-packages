@@ -23,10 +23,10 @@ Squashed from CachyOS's kernel tree (github.com/CachyOS/linux), commits:
   zram: fix quadratic writeback bitmap search (Sergey Senozhatsky)
   zram: lz4/lz4hc: accept dictionaries of more than 64 KiB (Josef Bacik)
 
-Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
+Base: aurora-silicon/linux 3b2555f6e93268f9f5d7de8a347224ef9b935985
 
 diff --git a/drivers/block/zram/backend_842.c b/drivers/block/zram/backend_842.c
-index 3846a04c69d7..f911cd1ca72e 100644
+index 3846a04c69..f911cd1ca7 100644
 --- a/drivers/block/zram/backend_842.c
 +++ b/drivers/block/zram/backend_842.c
 @@ -1,6 +1,6 @@
@@ -49,7 +49,7 @@ index 3846a04c69d7..f911cd1ca72e 100644
  	.release_params	= release_params_842,
  	.name		= "842",
 diff --git a/drivers/block/zram/backend_deflate.c b/drivers/block/zram/backend_deflate.c
-index f71b11bcac78..5ffdaf80d8cf 100644
+index f71b11bcac..5ffdaf80d8 100644
 --- a/drivers/block/zram/backend_deflate.c
 +++ b/drivers/block/zram/backend_deflate.c
 @@ -1,6 +1,6 @@
@@ -225,7 +225,7 @@ index f71b11bcac78..5ffdaf80d8cf 100644
  	.release_params	= deflate_release_params,
  	.name		= "deflate",
 diff --git a/drivers/block/zram/backend_lz4.c b/drivers/block/zram/backend_lz4.c
-index 1e4ad31d39a6..bad648c158da 100644
+index 1e4ad31d39..bad648c158 100644
 --- a/drivers/block/zram/backend_lz4.c
 +++ b/drivers/block/zram/backend_lz4.c
 @@ -1,21 +1,14 @@
@@ -389,7 +389,7 @@ index 1e4ad31d39a6..bad648c158da 100644
  	.release_params	= lz4_release_params,
  	.name		= "lz4",
 diff --git a/drivers/block/zram/backend_lz4hc.c b/drivers/block/zram/backend_lz4hc.c
-index d8aa01bb258f..5825c8ba78da 100644
+index d8aa01bb25..5825c8ba78 100644
 --- a/drivers/block/zram/backend_lz4hc.c
 +++ b/drivers/block/zram/backend_lz4hc.c
 @@ -1,27 +1,30 @@
@@ -565,7 +565,7 @@ index d8aa01bb258f..5825c8ba78da 100644
  	.release_params	= lz4hc_release_params,
  	.name		= "lz4hc",
 diff --git a/drivers/block/zram/backend_lzo.c b/drivers/block/zram/backend_lzo.c
-index d83f92cf757c..e703560d9ecd 100644
+index d83f92cf75..e703560d9e 100644
 --- a/drivers/block/zram/backend_lzo.c
 +++ b/drivers/block/zram/backend_lzo.c
 @@ -1,6 +1,6 @@
@@ -588,7 +588,7 @@ index d83f92cf757c..e703560d9ecd 100644
  	.release_params	= lzo_release_params,
  	.name		= "lzo",
 diff --git a/drivers/block/zram/backend_lzorle.c b/drivers/block/zram/backend_lzorle.c
-index 1b120d062c92..e95026e99202 100644
+index 1b120d062c..e95026e992 100644
 --- a/drivers/block/zram/backend_lzorle.c
 +++ b/drivers/block/zram/backend_lzorle.c
 @@ -1,6 +1,6 @@
@@ -610,8 +610,24 @@ index 1b120d062c92..e95026e99202 100644
  	.setup_params	= lzorle_setup_params,
  	.release_params	= lzorle_release_params,
  	.name		= "lzo-rle",
+diff --git a/drivers/block/zram/backend_wkdm.c b/drivers/block/zram/backend_wkdm.c
+index fd41d24ed7..d68a7cb833 100644
+--- a/drivers/block/zram/backend_wkdm.c
++++ b/drivers/block/zram/backend_wkdm.c
+@@ -64,8 +64,9 @@ static int wkdm_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
+ const struct zcomp_ops backend_wkdm = {
+ 	.compress	= wkdm_compress,
+ 	.decompress	= wkdm_decompress,
+-	.create_ctx	= wkdm_create,
+-	.destroy_ctx	= wkdm_destroy,
++	/* Only decompression needs the aligned copy. */
++	.create_dctx	= wkdm_create,
++	.destroy_dctx	= wkdm_destroy,
+ 	.setup_params	= wkdm_setup_params,
+ 	.release_params	= wkdm_release_params,
+ 	.available	= apple_wkdm_available,
 diff --git a/drivers/block/zram/backend_zstd.c b/drivers/block/zram/backend_zstd.c
-index 08da3810cffd..d55615f34300 100644
+index 08da3810cf..d55615f343 100644
 --- a/drivers/block/zram/backend_zstd.c
 +++ b/drivers/block/zram/backend_zstd.c
 @@ -1,6 +1,6 @@
@@ -664,7 +680,7 @@ index 08da3810cffd..d55615f34300 100644
  	zp->cdict = zstd_create_cdict_byreference(params->dict,
  						  params->dict_sz,
  						  prm,
-@@ -95,7 +103,7 @@ static int zstd_setup_params(struct zcomp_params *params)
+@@ -95,7 +103,7 @@ error:
  	return -EINVAL;
  }
  
@@ -847,7 +863,7 @@ index 08da3810cffd..d55615f34300 100644
  	.release_params	= zstd_release_params,
  	.name		= "zstd",
 diff --git a/drivers/block/zram/zcomp.c b/drivers/block/zram/zcomp.c
-index ebf63fc1174a..1f856dfe885c 100644
+index ebf63fc117..1f856dfe88 100644
 --- a/drivers/block/zram/zcomp.c
 +++ b/drivers/block/zram/zcomp.c
 @@ -49,30 +49,65 @@ static const struct zcomp_ops *backends[] = {
@@ -1269,7 +1285,7 @@ index ebf63fc1174a..1f856dfe885c 100644
  		kfree(comp);
  		return ERR_PTR(error);
 diff --git a/drivers/block/zram/zcomp.h b/drivers/block/zram/zcomp.h
-index 2c86bfcf1f1e..e43a722f7af7 100644
+index 2c86bfcf1f..e43a722f7a 100644
 --- a/drivers/block/zram/zcomp.h
 +++ b/drivers/block/zram/zcomp.h
 @@ -4,11 +4,18 @@
@@ -1378,7 +1394,7 @@ index 2c86bfcf1f1e..e43a722f7af7 100644
  
  #endif /* _ZCOMP_H_ */
 diff --git a/drivers/block/zram/zram_drv.c b/drivers/block/zram/zram_drv.c
-index ab064c84b092..632045b65bdb 100644
+index ab064c84b0..632045b65b 100644
 --- a/drivers/block/zram/zram_drv.c
 +++ b/drivers/block/zram/zram_drv.c
 @@ -694,6 +694,8 @@ static void reset_bdev(struct zram *zram)
@@ -1421,7 +1437,7 @@ index ab064c84b092..632045b65bdb 100644
  	set_bit(blk_idx, zram->bitmap);
  	atomic64_inc(&zram->stats.bd_count);
  	return blk_idx;
-@@ -1347,7 +1359,7 @@ static ssize_t writeback_store(struct device *dev,
+@@ -1347,7 +1359,7 @@ out:
  static int decompress_bdev_page(struct zram *zram, struct page *page,
  				unsigned long index)
  {
@@ -1687,7 +1703,7 @@ index ab064c84b092..632045b65bdb 100644
  		return -EBUSY;
  	}
 diff --git a/drivers/block/zram/zram_drv.h b/drivers/block/zram/zram_drv.h
-index 7a55d751417e..c563a7c13a49 100644
+index 7a55d75141..c563a7c13a 100644
 --- a/drivers/block/zram/zram_drv.h
 +++ b/drivers/block/zram/zram_drv.h
 @@ -152,6 +152,7 @@ struct zram {
@@ -1698,19 +1714,3 @@ index 7a55d751417e..c563a7c13a49 100644
  	unsigned long nr_pages;
  #endif
  #ifdef CONFIG_ZRAM_MEMORY_TRACKING
-diff --git a/drivers/block/zram/backend_wkdm.c b/drivers/block/zram/backend_wkdm.c
-index fd41d24ed7f8..d68a7cb83341 100644
---- a/drivers/block/zram/backend_wkdm.c
-+++ b/drivers/block/zram/backend_wkdm.c
-@@ -64,8 +64,9 @@ static int wkdm_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
- const struct zcomp_ops backend_wkdm = {
- 	.compress	= wkdm_compress,
- 	.decompress	= wkdm_decompress,
--	.create_ctx	= wkdm_create,
--	.destroy_ctx	= wkdm_destroy,
-+	/* Only decompression needs the aligned copy. */
-+	.create_dctx	= wkdm_create,
-+	.destroy_dctx	= wkdm_destroy,
- 	.setup_params	= wkdm_setup_params,
- 	.release_params	= wkdm_release_params,
- 	.available	= apple_wkdm_available,

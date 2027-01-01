@@ -18,10 +18,10 @@ without a charger on them: it keeps the short naps, as before.
 
 Not yet run on hardware.
 
-Base: aurora-silicon/linux 4dc5a1efb3f64e89816f31702b03ba7047c9f112
+Base: aurora-silicon/linux 3b2555f6e93268f9f5d7de8a347224ef9b935985
 
 diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
-index c4d9c8497eec..5c28fea608fb 100644
+index 58f495de40..15e6078e5c 100644
 --- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
 +++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
 @@ -10,6 +10,7 @@

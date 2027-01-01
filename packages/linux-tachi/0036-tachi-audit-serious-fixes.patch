@@ -14,6 +14,7 @@ pci/apple, dts: every device behind a Thunderbolt port goes through the port's
 None of this has been compiled or run yet.
 
 diff --git a/arch/arm64/boot/dts/apple/t6040-usb4.dtsi b/arch/arm64/boot/dts/apple/t6040-usb4.dtsi
+index 9bc8a441ff..8f17bde6af 100644
 --- a/arch/arm64/boot/dts/apple/t6040-usb4.dtsi
 +++ b/arch/arm64/boot/dts/apple/t6040-usb4.dtsi
 @@ -367,8 +367,8 @@
@@ -50,6 +51,7 @@ diff --git a/arch/arm64/boot/dts/apple/t6040-usb4.dtsi b/arch/arm64/boot/dts/app
  			#address-cells = <3>;
  			#size-cells = <2>;
 diff --git a/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi b/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi
+index 39fb6fe3a1..24f0debcec 100644
 --- a/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi
 +++ b/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi
 @@ -188,8 +188,8 @@
@@ -64,9 +66,10 @@ diff --git a/arch/arm64/boot/dts/apple/t6041-j575c-usb4-port3.dtsi b/arch/arm64/
  			#address-cells = <3>;
  			#size-cells = <2>;
 diff --git a/drivers/accel/ane/ane_h16_program.c b/drivers/accel/ane/ane_h16_program.c
+index 50009b56ac..b9181982e3 100644
 --- a/drivers/accel/ane/ane_h16_program.c
 +++ b/drivers/accel/ane/ane_h16_program.c
-@@ -1134,7 +1134,8 @@ static bool h16_spare_holds(const struct ane_fw_surfac
+@@ -1137,7 +1137,8 @@ static bool h16_spare_holds(const struct ane_fw_surface *spare, const void *data
  /*
   * With @data, only memory that already holds exactly those bytes: the H17
   * firmware can still have what it read at an address before, and asserts in
@@ -76,7 +79,7 @@ diff --git a/drivers/accel/ane/ane_h16_program.c b/drivers/accel/ane/ane_h16_pro
   */
  static bool h16_take_spare(struct ane_h16_session *s, size_t size, bool write,
  			   const void *data, size_t bytes, struct ane_fw_surface *out)
-@@ -1144,6 +1145,8 @@ static bool h16_take_spare(struct ane_h16_session *s, 
+@@ -1147,6 +1148,8 @@ static bool h16_take_spare(struct ane_h16_session *s, size_t size, bool write,
  	for (i = 0; i < s->spare_count; i++) {
  		if (s->spares[i].surface.size != size || s->spares[i].write != write)
  			continue;
@@ -86,6 +89,7 @@ diff --git a/drivers/accel/ane/ane_h16_program.c b/drivers/accel/ane/ane_h16_pro
  			continue;
  		*out = h16_spare_remove(s, i);
 diff --git a/drivers/accel/ane/ane_mem.h b/drivers/accel/ane/ane_mem.h
+index 9d6665b52b..ed6bc364d2 100644
 --- a/drivers/accel/ane/ane_mem.h
 +++ b/drivers/accel/ane/ane_mem.h
 @@ -5,6 +5,7 @@
@@ -122,9 +126,10 @@ diff --git a/drivers/accel/ane/ane_mem.h b/drivers/accel/ane/ane_mem.h
 +
  #endif /* __ANE_MEM_H__ */
 diff --git a/drivers/accel/ane/ane_t6021_rtclient_drm.c b/drivers/accel/ane/ane_t6021_rtclient_drm.c
+index dfc0a895eb..994cd1a3dc 100644
 --- a/drivers/accel/ane/ane_t6021_rtclient_drm.c
 +++ b/drivers/accel/ane/ane_t6021_rtclient_drm.c
-@@ -209,7 +209,9 @@ ANE_T6021_KUNIT_VISIBLE int ane_t6021_bo_publish(struc
+@@ -209,7 +209,9 @@ ANE_T6021_KUNIT_VISIBLE int ane_t6021_bo_publish(struct ane_t6021_bo *bo)
  	return ret;
  }
  
@@ -135,7 +140,7 @@ diff --git a/drivers/accel/ane/ane_t6021_rtclient_drm.c b/drivers/accel/ane/ane_
  static struct ane_t6021_bo *ane_t6021_bo_pool_take(size_t size)
  {
  	struct ane_t6021_bo *bo, *best = NULL;
-@@ -219,7 +221,8 @@ static struct ane_t6021_bo *ane_t6021_bo_pool_take(siz
+@@ -219,7 +221,8 @@ static struct ane_t6021_bo *ane_t6021_bo_pool_take(size_t size)
  	spin_lock(&ane_t6021_bo_pool_lock);
  	list_for_each_entry(bo, &ane_t6021_bo_pool, node) {
  		if (bo->alloc_size >= PAGE_ALIGN(size) &&
@@ -146,24 +151,25 @@ diff --git a/drivers/accel/ane/ane_t6021_rtclient_drm.c b/drivers/accel/ane/ane_
  	}
  	if (best)
 diff --git a/drivers/gpu/drm/aurora/queue.rs b/drivers/gpu/drm/aurora/queue.rs
+index 46b9c2a020..ffa59ed2c7 100644
 --- a/drivers/gpu/drm/aurora/queue.rs
 +++ b/drivers/gpu/drm/aurora/queue.rs
-@@ -9661,6 +9661,14 @@ fn compute_wait_ms(compute_timeout_ms: u32) -> u32 {
- fn compute_wait_ms(compute_timeout_ms: u32) -> u32 {
-     let base = crate::module_parameters::hang_timeout_ms.value().clamp(500, 60_000);
-     if compute_timeout_ms != 0 { compute_timeout_ms.clamp(500, 60_000) } else { base }
-+}
-+
+@@ -703,6 +703,14 @@ fn compute_wait_ms(compute_timeout_ms: u32) -> u32 {
+     } else { base }
+ }
+ 
 +/// How long a Classic compute command may run without progress. A client can ask for more than
 +/// the driver's own limit, never for less: past this limit the whole GPU stops until a restart,
 +/// for every client. The firmware ends just the one job, after 3 to 3.2 seconds
 +/// (`populate_classic_bundle()`, 0x09c8 and 0x09cc), and must get the chance to do so first.
 +fn classic_compute_limit_ms(compute_timeout_ms: u32) -> u32 {
 +    compute_wait_ms(compute_timeout_ms).max(compute_wait_ms(0))
- }
- 
++}
++
  enum ClassicComputeOutcome {
-@@ -9803,7 +9811,7 @@ impl Queue {
+     Submitted(Fence),
+     Blocked(Fence),
+@@ -828,7 +836,7 @@ impl Queue {
          let mut hold =
              QidHold { fw: fw.clone(), vm: vm.clone(), qid, claim: Some(qid_claim), lease: None };
          let classic_compute = if spec.is_classic() {
@@ -172,18 +178,8 @@ diff --git a/drivers/gpu/drm/aurora/queue.rs b/drivers/gpu/drm/aurora/queue.rs
              let owner = ComputeOwner::new(timeout_ms)?;
              let lease = vm.lease_classic_compute(&fw, qid, usage, timeout_ms)?;
              hold.lease = Some(lease.clone());
-diff --git a/drivers/media/platform/apple/avd/avd-hevc-test.c b/drivers/media/platform/apple/avd/avd-hevc-test.c
---- a/drivers/media/platform/apple/avd/avd-hevc-test.c
-+++ b/drivers/media/platform/apple/avd/avd-hevc-test.c
-@@ -451,6 +451,7 @@ static void avd_hevc_weights_test(struct kunit *test)
- 	KUNIT_ASSERT_NOT_NULL(test, sl);
- 
- 	avd_hevc_test_sps(&sps);
-+	decode->num_active_dpb_entries = 1;
- 	sl->slice_type = c->type;
- 	sl->bit_size = 100 * 8;
- 	sl->pred_weight_table.luma_log2_weight_denom = c->luma;
 diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platform/apple/avd/avd-hevc.c
+index 61e969cd0b..65c5293ff2 100644
 --- a/drivers/media/platform/apple/avd/avd-hevc.c
 +++ b/drivers/media/platform/apple/avd/avd-hevc.c
 @@ -73,6 +73,10 @@ struct avd_hevc_run {
@@ -232,7 +228,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  static void stream_refs(struct avd_ctx *ctx, struct avd_hevc_run *run)
  {
  	const struct v4l2_ctrl_hevc_decode_params *decode = run->decode;
-@@ -329,7 +361,7 @@ static void set_header(struct avd_ctx *ctx, struct avd
+@@ -329,7 +361,7 @@ static void set_header(struct avd_ctx *ctx, struct avd_hevc_run *run)
  	u32 dma_config = avd->variant->quirks & AVD_QUIRK_HEVC_V5_HEADER ?
  			 HEVC_DMA_CONFIG : 0;
  
@@ -241,7 +237,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  
  	push(AVD_OP_HDR | AVD_OP_HDR_FLAG_DECOMP(ctx->decomp) |
  		     AVD_OP_HDR_FLAG_INTRA(is_intra) | AVD_OP_HDR_CONST |
-@@ -549,6 +581,7 @@ static void stream_slice_dqtblk(struct avd_ctx *ctx, s
+@@ -580,6 +612,7 @@ EXPORT_SYMBOL_IF_KUNIT(avd_hevc_dblk_inst);
  static void stream_slice_dqtblk(struct avd_ctx *ctx, struct avd_hevc_run *run,
  				const struct v4l2_ctrl_hevc_slice_params *sl)
  {
@@ -249,7 +245,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  	const struct v4l2_ctrl_hevc_pps *pps = run->pps;
  	const struct v4l2_ctrl_hevc_sps *sps = run->sps;
  
-@@ -599,27 +632,27 @@ static void stream_slice_dqtblk(struct avd_ctx *ctx, s
+@@ -600,27 +633,27 @@ static void stream_slice_dqtblk(struct avd_ctx *ctx, struct avd_hevc_run *run,
  		for (int i = 0; i < sl->num_ref_idx_l0_active_minus1 + 1; i++)
  			push(AVD_OP_REF | AVD_OP_REF_LIST_IDX(0) |
  				     AVD_OP_REF_LOOP_IDX(i) |
@@ -283,7 +279,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  	const u8 *ref_list;
  	u8 col;
  
-@@ -630,6 +663,12 @@ static void stream_slice_mv(struct avd_ctx *ctx, struc
+@@ -631,6 +664,12 @@ static void stream_slice_mv(struct avd_ctx *ctx, struct avd_hevc_run *run,
  		     "slc_a8c_cmd_ref_type");
  		return;
  	}
@@ -296,7 +292,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  	/* bidirectional prediction */
  
  	ref_list = sl->slice_type == V4L2_HEVC_SLICE_TYPE_P ? sl->ref_idx_l0 :
-@@ -643,7 +682,7 @@ static void stream_slice_mv(struct avd_ctx *ctx, struc
+@@ -644,7 +683,7 @@ static void stream_slice_mv(struct avd_ctx *ctx, struct avd_hevc_run *run,
  	 * DPB (0xff); there is no collocated picture to take MVs from then.
  	 */
  	col = ref_list[sl->collocated_ref_idx];
@@ -305,7 +301,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  	ref = col_in_dpb ?
  		avd_get_ref_buf(ctx, &dst->base.vb, decode->dpb[col].timestamp) :
  		dst;
-@@ -757,7 +796,7 @@ static int submit_slice_segment(struct avd_ctx *ctx, s
+@@ -758,7 +797,7 @@ static int submit_slice_segment(struct avd_ctx *ctx, struct avd_hevc_run *run,
  	}
  
  	if (coded_flags & NEW_SLICE)
@@ -314,7 +310,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  
  	/* current tile block / boundary ?? */
  	/* Unlike entropy, motion vector window resets every time */
-@@ -1046,10 +1085,9 @@ static int stream_slices(struct avd_ctx *ctx, struct a
+@@ -1047,10 +1086,9 @@ static int stream_slices(struct avd_ctx *ctx, struct avd_hevc_run *run)
  	return 0;
  }
  
@@ -327,7 +323,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  }
  
  static void avd_hevc_adjust_decoded_fmt(struct avd_ctx *ctx,
-@@ -1149,10 +1187,10 @@ EXPORT_SYMBOL_IF_KUNIT(avd_hevc_check_tiles);
+@@ -1150,10 +1188,10 @@ EXPORT_SYMBOL_IF_KUNIT(avd_hevc_check_tiles);
  
  /*
   * Check what the slice builder takes from the slice parameters before it
@@ -342,7 +338,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
   * avd_hevc_check_sps_geometry() must have accepted the SPS.
   */
  VISIBLE_IF_KUNIT int
-@@ -1187,6 +1225,9 @@ avd_hevc_check_slices(const struct v4l2_ctrl_hevc_sps 
+@@ -1188,6 +1226,9 @@ avd_hevc_check_slices(const struct v4l2_ctrl_hevc_sps *sps,
  			u8 last = l0 ? sl->num_ref_idx_l0_active_minus1 :
  				       sl->num_ref_idx_l1_active_minus1;
  
@@ -352,7 +348,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  			if (sl->collocated_ref_idx >= ARRAY_SIZE(sl->ref_idx_l0))
  				return -EINVAL;
  			if ((sl->flags &
-@@ -1851,7 +1892,8 @@ static int avd_hevc_run(struct avd_ctx *ctx)
+@@ -1852,7 +1893,8 @@ static int avd_hevc_run(struct avd_ctx *ctx)
  	if (ret)
  		goto complete;
  	dst = vb2_to_avd_decoded_buf(&run.base.bufs.dst->vb2_buf);
@@ -362,7 +358,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  
  	ret = avd_hevc_pick_bank(ctx, dst);
  	if (ret)
-@@ -2077,7 +2119,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+@@ -2078,7 +2120,7 @@ static int avd_hevc_t6040_fill_weights(u8 *dst_sl,
  static int avd_hevc_t6040_fill_slice(struct avd_ctx *ctx,
  				     struct avd_hevc_run *run,
  				     const struct v4l2_ctrl_hevc_slice_params *sl,
@@ -371,7 +367,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  {
  	const struct v4l2_ctrl_hevc_decode_params *decode = run->decode;
  	const struct v4l2_ctrl_hevc_pps *pps = run->pps;
-@@ -2085,6 +2127,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+@@ -2086,6 +2128,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *ctx,
  	struct avd_decoded_buffer *dst, *ref;
  	u32 qp, dblk, sl_ref;
  	unsigned int ref_pos = 0;
@@ -379,7 +375,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  
  	qp = AVD_OP_QP |
  	     AVD_OP_QP_VAL(pps->init_qp_minus26 + 26 + sl->slice_qp_delta) |
-@@ -2129,6 +2172,9 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+@@ -2100,6 +2143,9 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *ctx,
  				   AVD_OP_SL_REF | AVD_OP_SL_REF_SLICE_I(1));
  		return 0;
  	}
@@ -389,7 +385,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  
  	for (int i = 0; i < sl->num_ref_idx_l0_active_minus1 + 1; i++) {
  		if (ref_pos >= 30)
-@@ -2136,7 +2182,8 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+@@ -2107,7 +2153,8 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *ctx,
  		avd_t6040_put_le32(dst_sl, 0x08 + ref_pos++ * 4,
  				   AVD_OP_REF | AVD_OP_REF_LIST_IDX(0) |
  				   AVD_OP_REF_LOOP_IDX(i) |
@@ -399,7 +395,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  	}
  	if (sl->slice_type == V4L2_HEVC_SLICE_TYPE_B) {
  		for (int i = 0; i < sl->num_ref_idx_l1_active_minus1 + 1; i++) {
-@@ -2145,7 +2192,8 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+@@ -2116,7 +2163,8 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *ctx,
  			avd_t6040_put_le32(dst_sl, 0x08 + ref_pos++ * 4,
  					   AVD_OP_REF | AVD_OP_REF_LIST_IDX(1) |
  					   AVD_OP_REF_LOOP_IDX(i) |
@@ -409,7 +405,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  		}
  	}
  
-@@ -2162,7 +2210,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *c
+@@ -2133,7 +2181,7 @@ static int avd_hevc_t6040_fill_slice(struct avd_ctx *ctx,
  			(sl->flags & V4L2_HEVC_SLICE_PARAMS_FLAG_COLLOCATED_FROM_L0 ?
  			 sl->ref_idx_l0 : sl->ref_idx_l1);
  		u8 col = ref_list[sl->collocated_ref_idx];
@@ -418,7 +414,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  		bool tmvp = !!(sl->flags & V4L2_HEVC_SLICE_PARAMS_FLAG_SLICE_TEMPORAL_MVP_ENABLED);
  		bool dep_sl = !!(sl->flags &
  				 V4L2_HEVC_SLICE_PARAMS_FLAG_DEPENDENT_SLICE_SEGMENT);
-@@ -2269,7 +2317,8 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx,
+@@ -2240,7 +2288,8 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx, struct avd_frame *f)
  		return -EINVAL;
  
  	dst = vb2_to_avd_decoded_buf(&run.base.bufs.dst->vb2_buf);
@@ -428,7 +424,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  
  	ret = avd_hevc_pick_bank(ctx, dst);
  	if (ret)
-@@ -2292,7 +2341,7 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx,
+@@ -2263,7 +2312,7 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx, struct avd_frame *f)
  	log2_ctb = sps->log2_min_luma_coding_block_size_minus3 +
  		   sps->log2_diff_max_min_luma_coding_block_size;
  	avd_hevc_pic_in_ctbs(sps, &pic_in_ctbs_width, &pic_in_ctbs_height);
@@ -437,7 +433,7 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  
  	avd_t6040_put_le32(fp, AVD_T6040_FP_CODEC, AVD_T6040_CODEC_HEVC);
  	avd_t6040_put_le32(fp, AVD_T6040_FP_FRAME_NUM, f->frame_num);
-@@ -2455,7 +2504,7 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx,
+@@ -2426,7 +2475,7 @@ static int avd_hevc_frame_prepare(struct avd_ctx *ctx, struct avd_frame *f)
  		    run.num_entry_point_offsets)
  			return -EINVAL;
  
@@ -446,72 +442,11 @@ diff --git a/drivers/media/platform/apple/avd/avd-hevc.c b/drivers/media/platfor
  		if (ret)
  			return ret;
  
-diff --git a/drivers/media/platform/apple/avd/avd-queue-internal.h b/drivers/media/platform/apple/avd/avd-queue-internal.h
---- a/drivers/media/platform/apple/avd/avd-queue-internal.h
-+++ b/drivers/media/platform/apple/avd/avd-queue-internal.h
-@@ -39,6 +39,7 @@ static inline int avd_slot_reserve(struct avd_frame *f
- 	f->vp_done = false;
- 	f->vp_retired = false;
- 	f->skip_vp_done = false;
-+	f->refused = false;
- 	f->dst_fence = NULL;
- 	f->prog_words = 0;
- 	f->codec_priv = NULL;
-diff --git a/drivers/media/platform/apple/avd/avd-queue.c b/drivers/media/platform/apple/avd/avd-queue.c
---- a/drivers/media/platform/apple/avd/avd-queue.c
-+++ b/drivers/media/platform/apple/avd/avd-queue.c
-@@ -254,9 +254,14 @@ static void avd_retire(struct avd_dev *avd)
- 			spin_unlock_irqrestore(&avd->queue_lock, flags);
- 			ctx = f->ctx;
- 			state = f->status ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE;
-+			/*
-+			 * A damaged picture that the codec refuses costs only
-+			 * itself. A failure of the decoder stops the stream.
-+			 */
- 			if (!f->status && !f->scheduler_held) {
- 				ctx->hw_errors = 0;
--			} else if (f->status && ++ctx->hw_errors >= AVD_CTX_MAX_HW_ERRORS &&
-+			} else if (f->status && !f->refused &&
-+				   ++ctx->hw_errors >= AVD_CTX_MAX_HW_ERRORS &&
- 				   !ctx->broken) {
- 				ctx->broken = true;
- 				dev_err(avd->dev, "stream stopped after %u failed frames; restart streaming to retry\n",
-@@ -836,6 +841,7 @@ static void avd_queue_submit_work(struct work_struct *
-  fail:
- 	/* Failed preparation still transfers its buffers before retirement. */
- 	spin_lock_irqsave(&avd->queue_lock, flags);
-+	f->refused = true;
- 	f->status = ret;
- 	f->state = AVD_FRAME_DONE;
- 	spin_unlock_irqrestore(&avd->queue_lock, flags);
-diff --git a/drivers/media/platform/apple/avd/avd-queue.h b/drivers/media/platform/apple/avd/avd-queue.h
---- a/drivers/media/platform/apple/avd/avd-queue.h
-+++ b/drivers/media/platform/apple/avd/avd-queue.h
-@@ -63,6 +63,8 @@ struct avd_frame {
- 	bool vp_retired;
- 	/* Omit AVDQ_FLAG_VP_DONE when no other frame can overlap VP with PP. */
- 	bool skip_vp_done;
-+	/* Its preparation failed: the decoder never got this frame. */
-+	bool refused;
- 	/* VP to PP instruction FIFO for this frame (open backends). */
- 	dma_addr_t fifo_iova;
- 	/*
-diff --git a/drivers/media/platform/apple/avd/tests/dispatch-test.py b/drivers/media/platform/apple/avd/tests/dispatch-test.py
---- a/drivers/media/platform/apple/avd/tests/dispatch-test.py
-+++ b/drivers/media/platform/apple/avd/tests/dispatch-test.py
-@@ -685,7 +685,7 @@ int main(void) {
-  prepare_result=-EINVAL;m[0].src=&rejected;m[0].dst=&rejected_dst;submit(&c[0]);
-  assert(running==&c[0]&&!rejected.done&&!rejected_dst.done);avd_retire(&d);
-  assert(!running&&rejected.done&&!rejected_dst.done&&rejected_dst.is_held&&!d.inflight);
-- m[0].src=&rejected_last;submit(&c[0]);
-+ m[0].src=&rejected_last;submit(&c[0]);avd_retire(&d);
-  assert(!running&&rejected_last.done&&rejected_dst.done&&!d.inflight);
-  c[0].broken=false;prepare_result=0;
-  /* PM failure and stopped-stream dispatch finish the current job once and complete request controls. */
 diff --git a/drivers/pci/controller/pcie-apple-core.c b/drivers/pci/controller/pcie-apple-core.c
+index 33332c2203..0d8b83ca32 100644
 --- a/drivers/pci/controller/pcie-apple-core.c
 +++ b/drivers/pci/controller/pcie-apple-core.c
-@@ -85,6 +85,8 @@ int apple_pcie_link_up_timeout = 500;
+@@ -89,6 +89,8 @@ MODULE_PARM_DESC(cio_s2r, "Enable NHI-owned J713 PCIe-C system sleep (default: o
  int apple_pcie_link_up_timeout = 500;
  /* Fundamental resets of a conventional port whose endpoint does not train. */
  #define LINK_RESET_RETRIES	2
@@ -520,7 +455,7 @@ diff --git a/drivers/pci/controller/pcie-apple-core.c b/drivers/pci/controller/p
  module_param_named(link_up_timeout, apple_pcie_link_up_timeout, int, 0644);
  MODULE_PARM_DESC(link_up_timeout, "PCIe link training timeout in milliseconds");
  
-@@ -312,7 +314,7 @@ static const struct hw_info t8132_pciec_hw = {
+@@ -354,7 +356,7 @@ static const struct hw_info t8132_pciec_hw = {
   * DART tunables are T6050's with small value differences. Cold init therefore
   * takes the T6050 path (no port reset sequence, RID2SID cleared only).
   * RID2SID slots are allocated as on T6050, not indexed by SID: with
@@ -529,7 +464,7 @@ diff --git a/drivers/pci/controller/pcie-apple-core.c b/drivers/pci/controller/p
   * Studio Display's xHCI) shares SID 0 with 01:00.0, and an indexed slot
   * then fails its enable with -EBUSY.
   */
-@@ -4698,6 +4700,16 @@ static int apple_pcie_enable_device(struct pci_host_br
+@@ -4963,6 +4965,16 @@ static int apple_pcie_enable_device(struct pci_host_bridge *bridge, struct pci_d
  
  	of_node_put(iommu_spec.np);
  	sid = iommu_spec.args[0];
